@@ -1,0 +1,3 @@
+gene_id,block_id,cone_key,fit_status,tier,h2_route,twas_z,twas_p,gw_bh_pass,selective_bh_pass,pip,f_stat,pp_h4,ld_eps_g,in_pure_cs,primary_cone_discordance,glassy_ld_jamming,has_h3_evidence,record_digest
+MAPK3_LOCUS,CHR16P11_FIXTURE,default,FITTED,H1,,7.762190108344813,8.347515125000406e-15,True,True,0.8229925446061367,NOT_EVALUATED,MISSING_INSTRUMENT,NOT_EVALUATED,True,False,False,False,b19c97239e1a8231d58863d1
+BYS_LOCUS,CHR16P11_FIXTURE,default,FITTED,H0,,-0.21163920965847358,0.8323885172754089,False,False,0.11220608513446695,NOT_EVALUATED,MISSING_INSTRUMENT,NOT_EVALUATED,False,False,False,False,ee3cfb143bc04e79ab362f2f

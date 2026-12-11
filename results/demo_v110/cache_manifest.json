@@ -1,0 +1,31 @@
+{
+  "config_sha256": "54baa0552c1c6e6c261c93ab2fb337b29475dd6368a9ca7742e1019d7f265089",
+  "files": {
+    "DEVIATIONS.md": {
+      "bytes": 252,
+      "role": "OUTPUT",
+      "sha256": "c59de65730efad533429b002bdea6a80e1b7d3406363171e8ca67f67b7de3bb4",
+      "status": "PINNED_MATCH"
+    },
+    "MASTER_summary.txt": {
+      "bytes": 352,
+      "role": "OUTPUT",
+      "sha256": "d58012df29a94116e04f42a9d7fc4b926e3377cafc00428c5ef830053fc12d8a",
+      "status": "PINNED_MATCH"
+    },
+    "ledger.json": {
+      "bytes": 9478,
+      "role": "OUTPUT",
+      "sha256": "20466c151a383f9508a13ced7e67b2ff57b59df57527bdebf67f926c5639783b",
+      "status": "PINNED_MATCH"
+    },
+    "ledger_genes.csv": {
+      "bytes": 1036,
+      "role": "OUTPUT",
+      "sha256": "0cdae6d45a2f675c50d0a706a8af7f48e2e362352bed677225a2870fa068dd77",
+      "status": "PINNED_MATCH"
+    }
+  },
+  "package_version": "1.1.0",
+  "study_name": "Enter-TWAS-v1.1.0-Demo"
+}

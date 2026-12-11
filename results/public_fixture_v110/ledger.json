@@ -1,0 +1,213 @@
+{
+  "bar_increment": 0,
+  "config": {
+    "bar_increment": 0,
+    "max_cv_p": 0.05,
+    "max_ld_eps_g": 0.25,
+    "min_cv_r2": 0.01,
+    "min_f_stat": 10.0,
+    "min_pip": 0.8,
+    "min_pph4": 0.8,
+    "require_coloc_for_h2": false,
+    "require_comparator_ld_for_h2": false,
+    "require_cs_purity_for_h2": true,
+    "run_config": {
+      "alpha_level1": 0.05,
+      "bar_increment": 0,
+      "cs_coverage": 0.95,
+      "cs_purity_threshold": 0.5,
+      "cv_folds": 5,
+      "cv_p_max": 0.05,
+      "cv_r2_min": 0.01,
+      "f_stat_threshold": 10.0,
+      "gw_fdr_q": 0.05,
+      "hub_share_threshold": 0.5,
+      "huber_k": 1.345,
+      "lambda1": 0.02,
+      "lambda2": 0.05,
+      "ld_eps_threshold": 0.25,
+      "max_shrinkage_rho": 0.25,
+      "package_version": "1.1.0",
+      "pip_threshold": 0.8,
+      "pph4_threshold": 0.8,
+      "prior_gene_weight": 1.0,
+      "prior_snp_weight": 1.0,
+      "require_coloc_for_h2": false,
+      "require_cs_purity_for_h2": true,
+      "selective_fdr_q": 0.05,
+      "susie_L": 5,
+      "use_group_prior_em": true
+    }
+  },
+  "config_sha256": "54baa0552c1c6e6c261c93ab2fb337b29475dd6368a9ca7742e1019d7f265089",
+  "extra_metadata": {
+    "cross_ancestry_status": null,
+    "n_gene_sets": 0
+  },
+  "package_version": "1.1.0",
+  "records": [
+    {
+      "block_id": "CHR16P11_FIXTURE",
+      "cone_key": "default",
+      "cv_r2_pass": null,
+      "f_stat": {
+        "__missing__": true,
+        "detail": "summary mode",
+        "reason": "NOT_EVALUATED"
+      },
+      "fit_status": "FITTED",
+      "gate_statuses": {
+        "coloc_pph4": "NOT_EVALUATED",
+        "cone_audit": "NOT_EVALUATED",
+        "cs_purity": "PASS",
+        "f_stat": "NOT_EVALUATED",
+        "ld_eps_g": "NOT_EVALUATED",
+        "pip": "PASS",
+        "tap_jamming": "PASS",
+        "twas_gw_bh": "PASS",
+        "twas_selective_bh_diag": "PASS",
+        "weight_cv_r2": "NOT_EVALUATED"
+      },
+      "gene_id": "MAPK3_LOCUS",
+      "glassy_ld_jamming": false,
+      "gw_bh_pass": true,
+      "h2_route": null,
+      "h3_clinical": [],
+      "has_h3_evidence": false,
+      "in_pure_cs": true,
+      "ld_eps_g": {
+        "__missing__": true,
+        "detail": "no comparator LD panel supplied",
+        "reason": "NOT_EVALUATED"
+      },
+      "mechanistic_claim": {
+        "bar_increment": 0,
+        "h2_route": null,
+        "tier": "H1"
+      },
+      "notes": [
+        "F-stat failed or missing (< 10.0)."
+      ],
+      "observed_signature": {
+        "ld_eps_g": {
+          "__missing__": true,
+          "detail": "no comparator LD panel supplied",
+          "reason": "NOT_EVALUATED"
+        },
+        "pip": 0.8229925446061367,
+        "twas_p": 8.347515125000406e-15,
+        "twas_z": 7.762190108344813
+      },
+      "pip": 0.8229925446061367,
+      "pp_h4": {
+        "__missing__": true,
+        "detail": "MAPK3_LOCUS lacks PP.H4",
+        "reason": "MISSING_INSTRUMENT"
+      },
+      "primary_cone_discordance": false,
+      "record_digest": "b19c97239e1a8231d58863d1",
+      "rubric": {
+        "assumptions": "Single prespecified GW-BH gate for H1; distinct H2_FINEMAPPED vs H2_FINEMAP_COLOC tiers; BAR_INCREMENT = 0.",
+        "claim_scope": "Dual-ledger gene classification (fitted block)",
+        "evidence_tier": "H1",
+        "failure_mode": "Statistical fine-mapping tier is not a closed causal or clinical proof."
+      },
+      "selective_bh_pass": true,
+      "tier": "H1",
+      "twas_p": 8.347515125000406e-15,
+      "twas_z": 7.762190108344813
+    },
+    {
+      "block_id": "CHR16P11_FIXTURE",
+      "cone_key": "default",
+      "cv_r2_pass": null,
+      "f_stat": {
+        "__missing__": true,
+        "detail": "summary mode",
+        "reason": "NOT_EVALUATED"
+      },
+      "fit_status": "FITTED",
+      "gate_statuses": {
+        "coloc_pph4": "NOT_EVALUATED",
+        "cone_audit": "NOT_EVALUATED",
+        "cs_purity": "FAIL",
+        "f_stat": "NOT_EVALUATED",
+        "ld_eps_g": "NOT_EVALUATED",
+        "pip": "FAIL",
+        "tap_jamming": "PASS",
+        "twas_gw_bh": "FAIL",
+        "twas_selective_bh_diag": "FAIL",
+        "weight_cv_r2": "NOT_EVALUATED"
+      },
+      "gene_id": "BYS_LOCUS",
+      "glassy_ld_jamming": false,
+      "gw_bh_pass": false,
+      "h2_route": null,
+      "h3_clinical": [],
+      "has_h3_evidence": false,
+      "in_pure_cs": false,
+      "ld_eps_g": {
+        "__missing__": true,
+        "detail": "no comparator LD panel supplied",
+        "reason": "NOT_EVALUATED"
+      },
+      "mechanistic_claim": {
+        "bar_increment": 0,
+        "h2_route": null,
+        "tier": "H0"
+      },
+      "notes": [
+        "Did not pass H1 GW-BH FDR / weight-predictivity gate.",
+        "F-stat failed or missing (< 10.0).",
+        "PIP=0.112 < 0.8.",
+        "Blocked by credible-set purity threshold."
+      ],
+      "observed_signature": {
+        "ld_eps_g": {
+          "__missing__": true,
+          "detail": "no comparator LD panel supplied",
+          "reason": "NOT_EVALUATED"
+        },
+        "pip": 0.11220608513446695,
+        "twas_p": 0.8323885172754089,
+        "twas_z": -0.21163920965847358
+      },
+      "pip": 0.11220608513446695,
+      "pp_h4": {
+        "__missing__": true,
+        "detail": "BYS_LOCUS lacks PP.H4",
+        "reason": "MISSING_INSTRUMENT"
+      },
+      "primary_cone_discordance": false,
+      "record_digest": "ee3cfb143bc04e79ab362f2f",
+      "rubric": {
+        "assumptions": "Single prespecified GW-BH gate for H1; distinct H2_FINEMAPPED vs H2_FINEMAP_COLOC tiers; BAR_INCREMENT = 0.",
+        "claim_scope": "Dual-ledger gene classification (fitted block)",
+        "evidence_tier": "H0",
+        "failure_mode": "Statistical fine-mapping tier is not a closed causal or clinical proof."
+      },
+      "selective_bh_pass": false,
+      "tier": "H0",
+      "twas_p": 0.8323885172754089,
+      "twas_z": -0.21163920965847358
+    }
+  ],
+  "stage_manifest": {
+    "GeneSetEngine": "SKIPPED_NO_GENE_SETS",
+    "Stage1_Weights": "PRECOMPUTED_IN_BLOCKS",
+    "Stage2_LDAudit": "EXECUTED_PER_BLOCK_AND_PER_GENE_EPS_G",
+    "Stage3_Cascade": "SKIPPED_NO_LAYER_EFFECTS",
+    "Stage4_FineMap": "EXECUTED_BH_LEVEL1_AND_EB_SUSIE",
+    "Stage5_CrossAncestry": "SKIPPED_NO_ANCESTRY_PROFILES",
+    "Stage6_DualLedger": "EXECUTED"
+  },
+  "study_name": "Enter-TWAS-v1.1.0-Public-Fixture",
+  "tier_counts": {
+    "H0": 1,
+    "H1": 1,
+    "H2_FINEMAPPED": 0,
+    "H2_FINEMAP_COLOC": 0,
+    "H2_TOTAL": 0,
+    "H3_FLAGGED": 0
+  }
+}

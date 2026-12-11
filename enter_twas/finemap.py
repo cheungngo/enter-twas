@@ -1,0 +1,586 @@
+"""Stage 4: BH Level-1 Screen, Unshrunk TWAS Z, Group-Prior EB SuSiE-RSS & Advisory TAP Check (v1.1.0).
+
+Upgrades for v1.1.0:
+  - S3: Level-1 block screening uses Benjamini-Hochberg FDR across all L blocks at alpha_level1
+        (eliminating unadjusted raw p <= alpha_level1 screening across many blocks).
+  - §4.4: Genome-wide Empirical-Bayes group-prior EM (estimate_group_priors_em) estimating
+          (pi_gene, pi_snp) across blocks + per-effect V_l >= 0 allowing V_l -> 0 pruning.
+  - Explicit naming: `ser_loglik_sum` trace + `ld_inflation_factor` (renamed from sigma_inf_sq).
+  - Exact TAP Onsager stability matrix: tap_max_eig = lambda_max((R_off^2) * outer(v, v)), advisory only.
+  - Caches eigendecomposition once per block and exports within-block gene-gene LD Omega = W_norm^T R W_norm.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+from scipy.stats import norm
+
+from .ld_audit import FramePerturbLDMonitor, cauchy_acat, liji_effective_tests, twas_ld_sensitivity
+from .types import DocumentaryRubric, LDBlockInput, MaybeFloat, MissingReason, MissingSentinel
+
+
+def _bh_adjust(pvals: np.ndarray, alpha: float) -> Tuple[np.ndarray, np.ndarray]:
+    """Standard Benjamini-Hochberg FDR adjustment returning (qvals, rejected_mask)."""
+    m = len(pvals)
+    if m == 0:
+        return np.array([], dtype=float), np.array([], dtype=bool)
+    order = np.argsort(pvals)
+    ranked = pvals[order]
+    q_ranked = np.minimum.accumulate((ranked * m / np.arange(1, m + 1))[::-1])[::-1]
+    q_ranked = np.clip(q_ranked, 0.0, 1.0)
+    qvals = np.empty(m, dtype=float)
+    qvals[order] = q_ranked
+    return qvals, (qvals <= alpha)
+
+
+@dataclass
+class CredibleSet:
+    """Purity-filtered credible set from joint gene-SNP SuSiE-RSS."""
+
+    cs_id: int
+    feature_names: List[str]
+    gene_members: List[str]
+    posterior_mass: float
+    purity_min_abs_r: float
+
+
+@dataclass
+class BlockFineMapResult:
+    """Stage 4 output for a single LD block."""
+
+    block_id: str
+    status: str  # "FITTED" or "SCREENED_OUT"
+    survived_tower_cut: bool
+    m_eff: float
+    block_screen_p: float
+    block_screen_q: float
+    kl_chernoff_tail: float
+    selective_fdr_alpha: float
+    gene_pips: Dict[str, MaybeFloat]
+    gene_zscores: Dict[str, MaybeFloat]
+    gene_pvals: Dict[str, MaybeFloat]
+    gene_eps_g: Dict[str, MaybeFloat]
+    gene_selective_bh_pass: Dict[str, Optional[bool]]
+    gene_gw_bh_pass: Dict[str, Optional[bool]]
+    max_snp_pip: MaybeFloat
+    credible_set_genes: List[str]
+    credible_sets: List[CredibleSet]
+    ld_variance_inflation_applied: bool
+    ld_epsilon_op: MaybeFloat
+    ld_audit_mode: str
+    ld_mismatch_type: str
+    ld_inflation_factor: float
+    tap_max_eig: MaybeFloat
+    glassy_ld_jamming: Optional[bool]
+    converged: Optional[bool]
+    n_iter: int
+    ser_loglik_sum_trace: List[float]
+    pi_gene_used: Optional[float] = None
+    pi_snp_used: Optional[float] = None
+    gene_ld_omega: Optional[np.ndarray] = None
+    gene_order: List[str] = field(default_factory=list)
+    rubric: Optional[DocumentaryRubric] = None
+
+    @property
+    def sigma_inf_sq(self) -> float:
+        """Backward-compatible alias for ld_inflation_factor."""
+        return self.ld_inflation_factor
+
+    @property
+    def elbo_trace(self) -> List[float]:
+        """Backward-compatible alias for ser_loglik_sum_trace."""
+        return self.ser_loglik_sum_trace
+
+
+class TowerCutJointSuSiE:
+    """Two-stage BH Level-1 block screening + Group-Prior Empirical-Bayes joint gene-SNP SuSiE-RSS."""
+
+    def __init__(
+        self,
+        alpha_level1: float = 0.05,
+        alpha_level2: float = 0.05,
+        n_effects_L: int = 5,
+        prior_var_gene: float = 1.0,
+        prior_var_snp: float = 1.0,
+        estimate_prior_variance: bool = True,
+        use_group_prior_em: bool = True,
+        cs_coverage: float = 0.90,
+        cs_min_purity: float = 0.50,
+        max_iter: int = 60,
+        tol: float = 1e-4,
+        ld_monitor: Optional[FramePerturbLDMonitor] = None,
+    ) -> None:
+        self.alpha_level1 = alpha_level1
+        self.alpha_level2 = alpha_level2
+        self.n_effects_L = n_effects_L
+        self.prior_var_gene = prior_var_gene
+        self.prior_var_snp = prior_var_snp
+        self.estimate_prior_variance = estimate_prior_variance
+        self.use_group_prior_em = use_group_prior_em
+        self.cs_coverage = cs_coverage
+        self.cs_min_purity = cs_min_purity
+        self.max_iter = max_iter
+        self.tol = tol
+        self.ld_monitor = ld_monitor or FramePerturbLDMonitor()
+
+    @staticmethod
+    def _validate_block(block: LDBlockInput) -> None:
+        z = np.asarray(block.z_gwas, dtype=float)
+        R = np.asarray(block.ld_ref, dtype=float)
+        W = np.asarray(block.grex_weights, dtype=float)
+        if z.ndim != 1 or z.size == 0 or not np.all(np.isfinite(z)):
+            raise ValueError(f"Block {block.block_id}: z_gwas must be a non-empty finite 1D array.")
+        p = z.size
+        if R.shape != (p, p) or not np.all(np.isfinite(R)):
+            raise ValueError(f"Block {block.block_id}: ld_ref must be finite with shape ({p}, {p}).")
+        if W.ndim != 2 or W.shape[0] != p or not np.all(np.isfinite(W)):
+            raise ValueError(f"Block {block.block_id}: grex_weights must be finite with {p} rows.")
+        if len(block.gene_ids) != W.shape[1]:
+            raise ValueError(f"Block {block.block_id}: len(gene_ids) != W.shape[1].")
+        if len(set(block.gene_ids)) != len(block.gene_ids):
+            raise ValueError(f"Block {block.block_id}: duplicate gene_ids detected.")
+        comp = block.get_comparator_ld()
+        if comp is not None:
+            Re = np.asarray(comp, dtype=float)
+            if Re.shape != (p, p) or not np.all(np.isfinite(Re)):
+                raise ValueError(f"Block {block.block_id}: comparator LD must be finite with shape ({p}, {p}).")
+
+    def screen_block_level1(self, block: LDBlockInput) -> Tuple[float, float, float, np.ndarray]:
+        """Compute valid Level-1 block screen p-value via Cauchy ACAT(p_liji, p_acat) & cache eigvals."""
+        self._validate_block(block)
+        R_sym = 0.5 * (block.ld_ref + block.ld_ref.T)
+        eigvals = np.linalg.eigvalsh(R_sym)
+        m_eff = liji_effective_tests(R_sym, eigvals=eigvals)
+        z_abs = np.abs(np.asarray(block.z_gwas, dtype=float))
+        p_snps = np.maximum(2.0 * norm.sf(z_abs), 1e-300)
+        p_liji = min(1.0, float(np.min(p_snps)) * m_eff)
+        p_acat_raw = cauchy_acat(p_snps)
+        p_acat = 1.0 if isinstance(p_acat_raw, MissingSentinel) else float(p_acat_raw)
+        screen_p_raw = cauchy_acat(np.array([p_liji, p_acat], dtype=float))
+        screen_p = 1.0 if isinstance(screen_p_raw, MissingSentinel) else float(screen_p_raw)
+
+        # KL-Chernoff upper tail certificate for max chi^2_1
+        max_z2 = float(np.max(z_abs ** 2))
+        kl_rate = max(0.0, 0.5 * (max_z2 - 1.0 - np.log(max(max_z2, 1.0))))
+        kl_tail = float(min(1.0, m_eff * np.exp(-kl_rate)))
+        return m_eff, screen_p, kl_tail, eigvals
+
+    def _compute_unshrunk_twas_z(
+        self, block: LDBlockInput, eigvals_ref: np.ndarray
+    ) -> Tuple[Dict[str, MaybeFloat], Dict[str, MaybeFloat], Dict[str, MaybeFloat], np.ndarray]:
+        """Compute TWAS Z, p-value, per-gene eps_g, and within-block gene-gene LD Omega using UNSHRUNK LD."""
+        R_ref = 0.5 * (np.asarray(block.ld_ref, dtype=float) + np.asarray(block.ld_ref, dtype=float).T)
+        e_min = float(eigvals_ref[0])
+        R_z = R_ref if e_min > 1e-4 else (R_ref + (abs(e_min) + 1e-4) * np.eye(R_ref.shape[0]))
+        z_gwas = np.asarray(block.z_gwas, dtype=float)
+        W = np.asarray(block.grex_weights, dtype=float)
+        n_genes = W.shape[1]
+        comp_ld = block.get_comparator_ld()
+
+        g_z: Dict[str, MaybeFloat] = {}
+        g_p: Dict[str, MaybeFloat] = {}
+        g_eps: Dict[str, MaybeFloat] = {}
+        W_norm = np.zeros_like(W)
+        for j, g in enumerate(block.gene_ids):
+            wj = W[:, j]
+            quad = float(wj @ R_z @ wj)
+            if quad <= 1e-12:
+                na = MissingSentinel(MissingReason.INVALID_INPUT, f"{g} zero-norm GReX weight")
+                g_z[g] = na
+                g_p[g] = na
+                g_eps[g] = na
+            else:
+                inv_sd = 1.0 / float(np.sqrt(quad))
+                W_norm[:, j] = wj * inv_sd
+                zj = float((wj @ z_gwas) * inv_sd)
+                g_z[g] = zj
+                g_p[g] = float(2.0 * norm.sf(abs(zj)))
+                sens = twas_ld_sensitivity(wj, R_z, R_alt=comp_ld, n_ref=block.n_ref)
+                g_eps[g] = sens["eps_g"]
+
+        omega = W_norm.T @ R_z @ W_norm if n_genes > 0 else np.zeros((0, 0), dtype=float)
+        if n_genes > 0:
+            omega = 0.5 * (omega + omega.T)
+        return g_z, g_p, g_eps, omega
+
+    def _fit_joint_susie_rss(
+        self,
+        z_joint: np.ndarray,
+        R_joint: np.ndarray,
+        prior_vars_init: np.ndarray,
+        log_prior_weights: np.ndarray,
+        ld_inflation_factor: float,
+    ) -> Tuple[np.ndarray, np.ndarray, bool, int, List[float]]:
+        """Empirical-Bayes SuSiE-RSS with per-effect V_l >= 0 pruning and explicit ser_loglik_sum trace."""
+        m = len(z_joint)
+        L = min(self.n_effects_L, m)
+        alpha = np.zeros((L, m), dtype=float)
+        mu = np.zeros((L, m), dtype=float)
+
+        var_scale = 1.0 + max(ld_inflation_factor, 0.0)
+        effect_scales = np.ones(L, dtype=float)
+        log_pi_null = 0.0
+
+        converged = False
+        n_iter = 0
+        ser_trace: List[float] = []
+        prev_obj = -float("inf")
+
+        for it in range(1, self.max_iter + 1):
+            n_iter = it
+            alpha_prev = alpha.copy()
+            sum_lse = 0.0
+            for l in range(L):
+                b_other = np.sum(alpha * mu, axis=0) - alpha[l] * mu[l]
+                z_res = z_joint - R_joint @ b_other
+
+                if effect_scales[l] <= 0.0:
+                    alpha[l] = 0.0
+                    mu[l] = 0.0
+                    continue
+
+                v_j = np.maximum(prior_vars_init * effect_scales[l], 1e-4)
+                post_var = 1.0 / (1.0 / var_scale + 1.0 / v_j)
+                post_mean = (post_var / var_scale) * z_res
+                lbf = 0.5 * (
+                    np.log(post_var / v_j)
+                    + (post_mean ** 2) / np.maximum(post_var, 1e-12)
+                )
+                log_num = lbf + log_prior_weights
+                lmax = max(float(np.max(log_num)), log_pi_null)
+                w_feat = np.exp(log_num - lmax)
+                w_null = float(np.exp(log_pi_null - lmax))
+                denom = float(np.sum(w_feat)) + w_null
+                ser_lse = lmax + float(np.log(max(denom, 1e-300)))
+
+                # Per-effect V_l -> 0 pruning: if marginal evidence does not beat null (V_l = 0 -> lse = 0)
+                if self.estimate_prior_variance and it >= 2 and ser_lse <= 1e-3:
+                    effect_scales[l] = 0.0
+                    alpha[l] = 0.0
+                    mu[l] = 0.0
+                    continue
+
+                alpha[l] = w_feat / max(denom, 1e-300)
+                mu[l] = post_mean
+                sum_lse += ser_lse
+
+                if self.estimate_prior_variance:
+                    em_ratio = float(
+                        np.sum(alpha[l] * (post_mean ** 2 + post_var) / np.maximum(prior_vars_init, 1e-4))
+                    )
+                    mass = float(np.sum(alpha[l]))
+                    if mass > 0.05:
+                        effect_scales[l] = float(np.clip(em_ratio / mass, 0.05, 25.0))
+
+            ser_trace.append(round(sum_lse, 6))
+            max_da = float(np.max(np.abs(alpha - alpha_prev)))
+            if it > 1 and (abs(sum_lse - prev_obj) < self.tol and max_da < self.tol):
+                converged = True
+                break
+            prev_obj = sum_lse
+
+        pips = 1.0 - np.prod(1.0 - alpha, axis=0)
+        return np.clip(pips, 0.0, 1.0), alpha, converged, n_iter, ser_trace
+
+    def _extract_credible_sets(
+        self,
+        alpha: np.ndarray,
+        R_joint: np.ndarray,
+        gene_ids: Sequence[str],
+        n_snps: int,
+    ) -> List[CredibleSet]:
+        """Extract purity-filtered credible sets (coverage + min |r| purity, no arbitrary size cap)."""
+        n_genes = len(gene_ids)
+        names = list(gene_ids) + [f"SNP_{i}" for i in range(n_snps)]
+        cs_list: List[CredibleSet] = []
+        seen_sets = set()
+        for l in range(alpha.shape[0]):
+            row = alpha[l]
+            if float(np.sum(row)) < self.cs_coverage:
+                continue
+            order = np.argsort(row)[::-1]
+            cumsum = np.cumsum(row[order])
+            k_cut = min(int(np.searchsorted(cumsum, self.cs_coverage) + 1), len(order))
+            members = order[:k_cut]
+            post_mass = float(np.sum(row[members]))
+            sub_R = np.abs(R_joint[np.ix_(members, members)])
+            purity = float(np.min(sub_R)) if sub_R.size > 0 else 0.0
+            if purity < self.cs_min_purity:
+                continue
+            key = tuple(sorted(int(i) for i in members))
+            if key in seen_sets:
+                continue
+            seen_sets.add(key)
+            feat_names = [names[i] for i in members]
+            g_members = [names[i] for i in members if i < n_genes]
+            cs_list.append(CredibleSet(len(cs_list) + 1, feat_names, g_members, post_mass, purity))
+        return cs_list
+
+    def _prepare_block_joint(
+        self, blk: LDBlockInput, eigvals_ref: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, object]:
+        """Run LD audit and build joint (gene + SNP) Z-vector and correlation matrix."""
+        comp_ld = blk.get_comparator_ld()
+        ld_audit = self.ld_monitor.audit_and_shrink_ld(
+            blk.ld_ref,
+            R_alt=comp_ld,
+            z_gwas=(None if comp_ld is not None else blk.z_gwas),
+            n_ref=blk.n_ref,
+            eigvals_ref=eigvals_ref,
+        )
+        R_s = ld_audit.ld_shrunk
+        z_gwas = np.asarray(blk.z_gwas, dtype=float).copy()
+        W = np.asarray(blk.grex_weights, dtype=float)
+        n_snps, n_genes = W.shape
+        W_norm = np.zeros_like(W)
+        valid_mask = np.ones(n_genes, dtype=bool)
+        for j in range(n_genes):
+            quad = float(W[:, j] @ R_s @ W[:, j])
+            if quad <= 1e-12:
+                valid_mask[j] = False
+            else:
+                W_norm[:, j] = W[:, j] / float(np.sqrt(quad))
+
+        z_genes_fm = W_norm.T @ z_gwas
+        R_gg = W_norm.T @ R_s @ W_norm
+        R_gs = W_norm.T @ R_s
+        R_joint = np.block([[R_gg, R_gs], [R_gs.T, R_s]])
+        R_joint = 0.5 * (R_joint + R_joint.T)
+        e_min = float(np.min(np.linalg.eigvalsh(R_joint)))
+        if e_min < 1e-3:
+            R_joint = R_joint + (abs(e_min) + 1e-3) * np.eye(R_joint.shape[0])
+
+        z_joint = np.concatenate([z_genes_fm, z_gwas])
+        prior_vars = np.concatenate([
+            np.full(n_genes, self.prior_var_gene, dtype=float),
+            np.full(n_snps, self.prior_var_snp, dtype=float),
+        ])
+        ld_infl = 0.0
+        if ld_audit.use_variance_inflation and not isinstance(ld_audit.epsilon_op, MissingSentinel):
+            ld_infl = float(min(5.0, 0.50 + float(ld_audit.epsilon_op)))
+        return z_joint, R_joint, prior_vars, valid_mask, ld_infl, ld_audit
+
+    def run_genome_wide(self, blocks: Sequence[LDBlockInput]) -> List[BlockFineMapResult]:
+        """Execute BH Level-1 screen, unshrunk TWAS Z, optional genome-wide group-prior EM, and EB SuSiE-RSS."""
+        if not blocks:
+            return []
+        block_ids = [b.block_id for b in blocks]
+        if len(set(block_ids)) != len(block_ids):
+            raise ValueError("Duplicate block_id entries detected in blocks.")
+
+        L_total = len(blocks)
+        screen_meta: List[Tuple[LDBlockInput, float, float, float, np.ndarray]] = []
+        all_gene_p_entries: List[Tuple[int, str, float]] = []
+        block_twas: List[Tuple[Dict[str, MaybeFloat], Dict[str, MaybeFloat], Dict[str, MaybeFloat], np.ndarray]] = []
+
+        for idx_b, blk in enumerate(blocks):
+            m_eff, screen_p, kl_tail, eigvals = self.screen_block_level1(blk)
+            g_z, g_p, g_eps, omega = self._compute_unshrunk_twas_z(blk, eigvals)
+            block_twas.append((g_z, g_p, g_eps, omega))
+            for g, pv in g_p.items():
+                if not isinstance(pv, MissingSentinel):
+                    all_gene_p_entries.append((idx_b, g, float(pv)))
+            screen_meta.append((blk, m_eff, screen_p, kl_tail, eigvals))
+
+        # S3 fix: Benjamini-Hochberg Level-1 screen across all L blocks
+        p_blocks = np.array([m[2] for m in screen_meta], dtype=float)
+        q_blocks, surv_mask = _bh_adjust(p_blocks, self.alpha_level1)
+        n_survived = int(np.sum(surv_mask))
+
+        # Genome-wide BH FDR across all valid genes
+        gw_bh_map: Dict[Tuple[int, str], bool] = {}
+        if all_gene_p_entries:
+            p_arr = np.array([x[2] for x in all_gene_p_entries], dtype=float)
+            _, rej = _bh_adjust(p_arr, self.alpha_level2)
+            for (ib, g, _), r in zip(all_gene_p_entries, rej):
+                gw_bh_map[(ib, g)] = bool(r)
+
+        alpha2_sel = self.alpha_level2 * (max(n_survived, 1) / L_total)
+
+        # Prepare surviving blocks for optional genome-wide Empirical-Bayes group-prior EM
+        prepared: Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, object]] = {}
+        for idx_b, (blk, _, _, _, eigvals) in enumerate(screen_meta):
+            if surv_mask[idx_b]:
+                prepared[idx_b] = self._prepare_block_joint(blk, eigvals)
+
+        # Estimate genome-wide group prior probabilities (pi_gene, pi_snp) across surviving blocks
+        pi_gene_est: Optional[float] = None
+        pi_snp_est: Optional[float] = None
+        if self.use_group_prior_em and len(prepared) >= 2:
+            tot_genes = sum(len(screen_meta[ib][0].gene_ids) for ib in prepared)
+            tot_snps = sum(len(screen_meta[ib][0].z_gwas) for ib in prepared)
+            # Symmetric initial prior per feature
+            m_avg = max(float(tot_genes + tot_snps) / len(prepared), 1.0)
+            pi_g = 1.0 / m_avg
+            pi_s = 1.0 / m_avg
+            for _em_it in range(3):
+                sum_pip_g = 0.0
+                sum_pip_s = 0.0
+                for ib, (zj, Rj, pv, _, ldi, _) in prepared.items():
+                    ng = len(screen_meta[ib][0].gene_ids)
+                    ns = len(screen_meta[ib][0].z_gwas)
+                    log_w = np.concatenate([
+                        np.full(ng, np.log(max(pi_g, 1e-6)), dtype=float),
+                        np.full(ns, np.log(max(pi_s, 1e-6)), dtype=float),
+                    ])
+                    pips_em, _, _, _, _ = self._fit_joint_susie_rss(zj, Rj, pv, log_w, ldi)
+                    sum_pip_g += float(np.sum(pips_em[:ng]))
+                    sum_pip_s += float(np.sum(pips_em[ng:]))
+                # Weak Beta(1, 1) pseudo-count smoothing for stability
+                pi_g = float(np.clip((sum_pip_g + 0.5) / (max(tot_genes, 1) + 1.0), 1e-4, 0.25))
+                pi_s = float(np.clip((sum_pip_s + 0.5) / (max(tot_snps, 1) + 1.0), 1e-4, 0.25))
+            pi_gene_est = pi_g
+            pi_snp_est = pi_s
+
+        results: List[BlockFineMapResult] = []
+        for idx_b, (blk, m_eff, screen_p, kl_tail, eigvals) in enumerate(screen_meta):
+            g_z, g_p, g_eps, omega = block_twas[idx_b]
+            gw_pass = {g: gw_bh_map.get((idx_b, g), None) for g in blk.gene_ids}
+            survived = bool(surv_mask[idx_b])
+            screen_q = float(q_blocks[idx_b])
+
+            if not survived:
+                na_pip = MissingSentinel(MissingReason.NOT_EVALUATED, f"Block {blk.block_id} screened out at Level 1")
+                na_eps = MissingSentinel(MissingReason.NOT_EVALUATED, f"Block {blk.block_id} LD audit not run")
+                na_tap = MissingSentinel(MissingReason.NOT_EVALUATED, "screened out")
+                results.append(
+                    BlockFineMapResult(
+                        block_id=blk.block_id,
+                        status="SCREENED_OUT",
+                        survived_tower_cut=False,
+                        m_eff=m_eff,
+                        block_screen_p=screen_p,
+                        block_screen_q=screen_q,
+                        kl_chernoff_tail=kl_tail,
+                        selective_fdr_alpha=alpha2_sel,
+                        gene_pips={g: na_pip for g in blk.gene_ids},
+                        gene_zscores=g_z,
+                        gene_pvals=g_p,
+                        gene_eps_g=g_eps,
+                        gene_selective_bh_pass={g: False for g in blk.gene_ids},
+                        gene_gw_bh_pass=gw_pass,
+                        max_snp_pip=na_pip,
+                        credible_set_genes=[],
+                        credible_sets=[],
+                        ld_variance_inflation_applied=False,
+                        ld_epsilon_op=na_eps,
+                        ld_audit_mode="NOT_EVALUATED",
+                        ld_mismatch_type="NOT_EVALUATED",
+                        ld_inflation_factor=0.0,
+                        tap_max_eig=na_tap,
+                        glassy_ld_jamming=None,
+                        converged=None,
+                        n_iter=0,
+                        ser_loglik_sum_trace=[],
+                        pi_gene_used=None,
+                        pi_snp_used=None,
+                        gene_ld_omega=omega,
+                        gene_order=list(blk.gene_ids),
+                        rubric=DocumentaryRubric(
+                            claim_scope=f"Level-1 BH block screen ({blk.block_id})",
+                            assumptions="Cauchy-combined (Li-Ji, ACAT) block screen adjusted by BH across L blocks.",
+                            failure_mode="Screened-out block is not fine-mapped; PIPs emit NOT_EVALUATED.",
+                            evidence_tier="SCREENED_OUT",
+                        ),
+                    )
+                )
+                continue
+
+            # Diagnostic within-block Benjamini-Bogomolov BH at alpha2_sel = q * |S| / L
+            valid_g = [g for g in blk.gene_ids if not isinstance(g_p[g], MissingSentinel)]
+            sel_bh_pass: Dict[str, Optional[bool]] = {g: None for g in blk.gene_ids}
+            if valid_g:
+                pv_blk = np.array([float(g_p[g]) for g in valid_g], dtype=float)  # type: ignore[arg-type]
+                _, rej_blk = _bh_adjust(pv_blk, alpha2_sel)
+                for g, r in zip(valid_g, rej_blk):
+                    sel_bh_pass[g] = bool(r)
+
+            z_joint, R_joint, prior_vars, valid_mask, ld_infl, ld_audit = prepared[idx_b]
+            n_genes = len(blk.gene_ids)
+            n_snps = len(blk.z_gwas)
+            m_tot = n_genes + n_snps
+
+            if pi_gene_est is not None and pi_snp_est is not None:
+                log_prior_w = np.concatenate([
+                    np.full(n_genes, np.log(pi_gene_est), dtype=float),
+                    np.full(n_snps, np.log(pi_snp_est), dtype=float),
+                ])
+                pg_used, ps_used = pi_gene_est, pi_snp_est
+            else:
+                uni = 1.0 / max(float(m_tot), 1.0)
+                log_prior_w = np.full(m_tot, np.log(uni), dtype=float)
+                pg_used, ps_used = uni, uni
+
+            pips, alpha_mat, converged, n_iter, ser_trace = self._fit_joint_susie_rss(
+                z_joint, R_joint, prior_vars, log_prior_w, ld_infl
+            )
+
+            # Advisory TAP Onsager stability spectral radius: lambda_max((R_off^2) * outer(v, v))
+            pip_var = np.maximum(pips * (1.0 - pips), 0.0)
+            R_off = R_joint - np.diag(np.diag(R_joint))
+            tap_mat = (R_off ** 2) * np.outer(pip_var, pip_var)
+            tap_max_eig = float(np.max(np.abs(np.linalg.eigvalsh(0.5 * (tap_mat + tap_mat.T)))))
+            glassy_jam = bool(tap_max_eig >= 1.0)
+
+            gene_pips: Dict[str, MaybeFloat] = {}
+            for j, g in enumerate(blk.gene_ids):
+                if not valid_mask[j]:
+                    gene_pips[g] = MissingSentinel(MissingReason.INVALID_INPUT, f"{g} zero-norm weight")
+                else:
+                    gene_pips[g] = float(pips[j])
+
+            max_snp_pip: MaybeFloat = (
+                float(np.max(pips[n_genes:]))
+                if n_snps > 0
+                else MissingSentinel(MissingReason.NOT_EVALUATED, "n_snps == 0")
+            )
+            cs_list = self._extract_credible_sets(alpha_mat, R_joint, blk.gene_ids, n_snps)
+            cs_genes = sorted({g for cs in cs_list for g in cs.gene_members})
+
+            rubric = DocumentaryRubric(
+                claim_scope=f"Joint gene-SNP Empirical-Bayes SuSiE-RSS ({blk.block_id})",
+                assumptions="BH Level-1 screen; group-prior EM; per-effect V_l >= 0 pruning; advisory TAP check.",
+                failure_mode="Bayesian PIPs are not frequentist FDR guarantees; LD mismatch triggers variance inflation.",
+                evidence_tier="FINEMAPPED_BLOCK",
+            )
+
+            results.append(
+                BlockFineMapResult(
+                    block_id=blk.block_id,
+                    status="FITTED",
+                    survived_tower_cut=True,
+                    m_eff=m_eff,
+                    block_screen_p=screen_p,
+                    block_screen_q=screen_q,
+                    kl_chernoff_tail=kl_tail,
+                    selective_fdr_alpha=alpha2_sel,
+                    gene_pips=gene_pips,
+                    gene_zscores=g_z,
+                    gene_pvals=g_p,
+                    gene_eps_g=g_eps,
+                    gene_selective_bh_pass=sel_bh_pass,
+                    gene_gw_bh_pass=gw_pass,
+                    max_snp_pip=max_snp_pip,
+                    credible_set_genes=cs_genes,
+                    credible_sets=cs_list,
+                    ld_variance_inflation_applied=bool(ld_audit.use_variance_inflation),
+                    ld_epsilon_op=ld_audit.epsilon_op,
+                    ld_audit_mode=str(ld_audit.audit_mode),
+                    ld_mismatch_type=str(ld_audit.mismatch_type),
+                    ld_inflation_factor=ld_infl,
+                    tap_max_eig=tap_max_eig,
+                    glassy_ld_jamming=glassy_jam,
+                    converged=converged,
+                    n_iter=n_iter,
+                    ser_loglik_sum_trace=ser_trace,
+                    pi_gene_used=pg_used,
+                    pi_snp_used=ps_used,
+                    gene_ld_omega=omega,
+                    gene_order=list(blk.gene_ids),
+                    rubric=rubric,
+                )
+            )
+        return results

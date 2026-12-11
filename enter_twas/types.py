@@ -1,0 +1,374 @@
+"""Core runtime invariants, strict MissingSentinel, ontology cones, and RunConfig for Enter-TWAS v1.1.0."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field
+from enum import Enum
+from typing import Any, Callable, Dict, Final, Iterable, List, Optional, Sequence, Tuple, Union
+
+import numpy as np
+
+# Standing Runtime Invariant: Association != Fine-Mapped Colocalization != Clinical Efficacy
+BAR_INCREMENT: Final[int] = 0
+EPISTEMIC_LOCK_STATEMENT: Final[str] = (
+    "BAR_INCREMENT = 0: Statistical calibration, Huber-Voronoi outlier resistance, "
+    "Tower-Cut fine-mapping, and monotone Pos-Split cone auditability never promote "
+    "observational H1 associations into H2 fine-mapped colocalization or H3 clinical "
+    "efficacy without passing strict prespecified runtime gates."
+)
+
+
+class MissingReason(str, Enum):
+    MISSING_INSTRUMENT = "MISSING_INSTRUMENT"
+    PALINDROMIC_DROPPED = "PALINDROMIC_DROPPED"
+    WEIGHT_FIT_FAILED = "WEIGHT_FIT_FAILED"
+    NOT_EVALUATED = "NOT_EVALUATED"
+    UNMEASURED_LAYER = "UNMEASURED_LAYER"
+    LD_MISMATCH_QUARANTINED = "LD_MISMATCH_QUARANTINED"
+    CONE_DISCORDANCE = "CONE_DISCORDANCE"
+    UNDERPOWERED_REFERENCE = "UNDERPOWERED_REFERENCE"
+    DELETION_TRACE_FAILURE = "DELETION_TRACE_FAILURE"
+    GLASSY_LD_JAMMING = "GLASSY_LD_JAMMING"
+    CAPACITY_REFUSAL = "CAPACITY_REFUSAL"
+    DEGENERATE_GEOMETRY = "DEGENERATE_GEOMETRY"
+    INVALID_INPUT = "INVALID_INPUT"
+
+
+class MissingSentinel:
+    """Strict typed sentinel enforcing bot_MISS != 0.0.
+
+    Raises TypeError on all arithmetic, numeric conversions, boolean truthiness,
+    and numeric format specifiers so missing values can never silently coerce to 0.0.
+    """
+
+    __slots__ = ("reason", "detail")
+
+    def __init__(self, reason: MissingReason = MissingReason.NOT_EVALUATED, detail: str = "") -> None:
+        self.reason = reason if isinstance(reason, MissingReason) else MissingReason(str(reason))
+        self.detail = str(detail)
+
+    def _raise(self, op: str) -> Any:
+        raise TypeError(
+            f"Operation '{op}' forbidden on MissingSentinel({self.reason.value}: {self.detail!r}); "
+            "bot_MISS != 0.0 invariant prevents silent zero coercion."
+        )
+
+    def __bool__(self) -> bool:
+        raise TypeError(
+            f"Truthiness test forbidden on MissingSentinel({self.reason.value}); use is_missing(x)."
+        )
+
+    def __float__(self) -> float:
+        return self._raise("float()")
+
+    def __int__(self) -> int:
+        return self._raise("int()")
+
+    def __format__(self, format_spec: str) -> str:
+        if format_spec == "" or format_spec.endswith("s"):
+            return format(str(self), format_spec)
+        raise TypeError(
+            f"Numeric format '{format_spec}' forbidden on MissingSentinel({self.reason.value}); "
+            "check is_missing(x) before formatting."
+        )
+
+    def __add__(self, other: Any) -> Any: return self._raise("+")
+    def __radd__(self, other: Any) -> Any: return self._raise("+")
+    def __sub__(self, other: Any) -> Any: return self._raise("-")
+    def __rsub__(self, other: Any) -> Any: return self._raise("-")
+    def __mul__(self, other: Any) -> Any: return self._raise("*")
+    def __rmul__(self, other: Any) -> Any: return self._raise("*")
+    def __truediv__(self, other: Any) -> Any: return self._raise("/")
+    def __rtruediv__(self, other: Any) -> Any: return self._raise("/")
+    def __floordiv__(self, other: Any) -> Any: return self._raise("//")
+    def __rfloordiv__(self, other: Any) -> Any: return self._raise("//")
+    def __pow__(self, other: Any) -> Any: return self._raise("**")
+    def __rpow__(self, other: Any) -> Any: return self._raise("**")
+    def __neg__(self) -> Any: return self._raise("neg")
+    def __pos__(self) -> Any: return self._raise("pos")
+    def __abs__(self) -> Any: return self._raise("abs")
+    def __lt__(self, other: Any) -> Any: return self._raise("<")
+    def __le__(self, other: Any) -> Any: return self._raise("<=")
+    def __gt__(self, other: Any) -> Any: return self._raise(">")
+    def __ge__(self, other: Any) -> Any: return self._raise(">=")
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, MissingSentinel):
+            return self.reason == other.reason and self.detail == other.detail
+        return False
+
+    def __hash__(self) -> int:
+        return hash(("MissingSentinel", self.reason.value, self.detail))
+
+    def to_dict(self) -> Dict[str, str]:
+        return {"__missing__": True, "reason": self.reason.value, "detail": self.detail}
+
+    def __repr__(self) -> str:
+        return f"MissingSentinel({self.reason.value}, detail={self.detail!r})"
+
+    def __str__(self) -> str:
+        return f"BOT_MISS[{self.reason.value}]"
+
+
+MaybeFloat = Union[float, MissingSentinel]
+
+
+def is_missing(value: Any) -> bool:
+    """Return True if value is MissingSentinel, None, or non-finite float."""
+    if isinstance(value, MissingSentinel) or value is None:
+        return True
+    if isinstance(value, (float, np.floating)):
+        return not bool(np.isfinite(value))
+    return False
+
+
+def lift(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Deliberate sentinel-propagating helper (aligns with cgr_enter LiftedValue).
+
+    If any positional or keyword argument is a MissingSentinel, returns the first
+    MissingSentinel without calling `fn`; otherwise calls `fn(*args, **kwargs)`.
+    """
+    for a in args:
+        if isinstance(a, MissingSentinel):
+            return a
+    for v in kwargs.values():
+        if isinstance(v, MissingSentinel):
+            return v
+    return fn(*args, **kwargs)
+
+
+class SentinelArray:
+    """1D sequence preserving MissingSentinel entries without silent NaN -> 0 casts."""
+
+    def __init__(self, values: Sequence[Any], default_reason: MissingReason = MissingReason.NOT_EVALUATED) -> None:
+        items: List[Any] = []
+        for v in values:
+            if isinstance(v, MissingSentinel):
+                items.append(v)
+            elif v is None or (isinstance(v, (float, np.floating)) and not np.isfinite(v)):
+                items.append(MissingSentinel(default_reason, "non-finite or None input"))
+            else:
+                items.append(float(v))
+        self._items = items
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __getitem__(self, idx: int) -> Any:
+        return self._items[idx]
+
+    def __iter__(self):
+        return iter(self._items)
+
+    @property
+    def valid_mask(self) -> np.ndarray:
+        return np.array([not isinstance(x, MissingSentinel) for x in self._items], dtype=bool)
+
+    @property
+    def coverage(self) -> float:
+        return float(np.mean(self.valid_mask)) if self._items else 0.0
+
+    def valid_values(self) -> np.ndarray:
+        return np.array([float(x) for x in self._items if not isinstance(x, MissingSentinel)], dtype=float)
+
+    def to_numpy_strict(self) -> np.ndarray:
+        if not np.all(self.valid_mask):
+            first = next(x for x in self._items if isinstance(x, MissingSentinel))
+            raise TypeError(f"SentinelArray contains MissingSentinel ({first}); cannot cast strictly to float array.")
+        return np.array([float(x) for x in self._items], dtype=float)
+
+    def to_list(self) -> List[Any]:
+        return [x.to_dict() if isinstance(x, MissingSentinel) else float(x) for x in self._items]
+
+
+class LedgerTier(str, Enum):
+    H0_NO_EVIDENCE = "H0"
+    H1_ASSOCIATION = "H1"
+    H2_FINEMAPPED = "H2_FINEMAPPED"
+    H2_FINEMAP_COLOC = "H2_FINEMAP_COLOC"
+
+
+@dataclass(frozen=True)
+class DocumentaryRubric:
+    """ISP-Lean 4-field structured audit metadata."""
+
+    claim_scope: str
+    assumptions: str
+    failure_mode: str
+    evidence_tier: str
+
+    def to_dict(self) -> Dict[str, str]:
+        return asdict(self)
+
+
+_TISSUE_UBERON_MAP: Dict[str, str] = {
+    "cns-cortex": "UBERON:0000956",
+    "brain-cortex": "UBERON:0000956",
+    "cortex": "UBERON:0000956",
+    "dlpfc": "UBERON:0000956",
+    "frontal-cortex": "UBERON:0000956",
+    "whole-blood": "UBERON:0000178",
+    "peripheral-blood": "UBERON:0000178",
+    "blood": "UBERON:0000178",
+    "liver": "UBERON:0002107",
+    "artery-aorta": "UBERON:0000947",
+}
+
+
+def _normalize_tissue_token(tissue: str, uberon_id: Optional[str] = None) -> str:
+    if uberon_id:
+        return uberon_id.strip().upper()
+    low = tissue.strip().lower().replace("_", "-").replace(" ", "-")
+    return _TISSUE_UBERON_MAP.get(low, low)
+
+
+@dataclass(frozen=True)
+class BiologicalCone:
+    """Ontology-normalized biological context cone.
+
+    Uses `|` delimiter in canonical_key so colon-bearing ontology IDs
+    (UBERON:0000956, CL:0000540, HsapDv:0000087) never create ambiguous keys.
+    """
+
+    tissue: str
+    modality: str
+    stage: str = "adult"
+    trait_axis: str = "disease-liability"
+    uberon_id: Optional[str] = None
+    cl_id: Optional[str] = None
+    hsapdv_id: Optional[str] = None
+    spatial_section: Optional[str] = None
+    pseudotime_bin: Optional[str] = None
+
+    @property
+    def normalized_tissue(self) -> str:
+        return _normalize_tissue_token(self.tissue, self.uberon_id)
+
+    @property
+    def canonical_key(self) -> str:
+        parts = [
+            self.normalized_tissue,
+            self.modality.strip().lower(),
+            (self.hsapdv_id or self.stage).strip().lower(),
+            self.trait_axis.strip().lower(),
+        ]
+        if self.cl_id:
+            parts.append(self.cl_id.strip().upper())
+        if self.spatial_section:
+            parts.append(f"sec={self.spatial_section.strip()}")
+        if self.pseudotime_bin:
+            parts.append(f"pt={self.pseudotime_bin.strip()}")
+        return "|".join(parts)
+
+    def compatible_with(self, other: "BiologicalCone", allow_modality_bridge: bool = False) -> bool:
+        """Symmetric biological-cone compatibility check."""
+        if self.normalized_tissue != other.normalized_tissue:
+            return False
+        s_stage = (self.hsapdv_id or self.stage).strip().lower()
+        o_stage = (other.hsapdv_id or other.stage).strip().lower()
+        if s_stage != o_stage:
+            return False
+        if self.trait_axis.strip().lower() != other.trait_axis.strip().lower():
+            return False
+        if not allow_modality_bridge and self.modality.strip().lower() != other.modality.strip().lower():
+            return False
+        return True
+
+
+@dataclass(frozen=True)
+class TypedEffect:
+    """Cone-typed effect size with optional variant/allele coding for cross-layer harmonization."""
+
+    gene_id: str
+    beta: MaybeFloat
+    se: MaybeFloat
+    pvalue: MaybeFloat
+    cone: BiologicalCone
+    variant_id: Optional[str] = None
+    effect_allele: Optional[str] = None
+    other_allele: Optional[str] = None
+    layer: Optional[str] = None
+
+    @property
+    def zscore(self) -> MaybeFloat:
+        if is_missing(self.beta) or is_missing(self.se):
+            return MissingSentinel(MissingReason.MISSING_INSTRUMENT, f"{self.gene_id}: missing beta/se")
+        se_val = float(self.se)
+        if se_val <= 0.0:
+            return MissingSentinel(MissingReason.INVALID_INPUT, f"{self.gene_id}: non-positive se")
+        return float(self.beta) / se_val
+
+
+@dataclass(frozen=True)
+class H3ClinicalEvidence:
+    """Orthogonal clinical / pharmacovigilance evidence attached as metadata (never promotes H1->H2)."""
+
+    gene_id: str
+    source: str
+    drug_or_intervention: str
+    evidence_summary: str
+    reference_url: Optional[str] = None
+
+
+@dataclass
+class LDBlockInput:
+    """Single LD-block input for Stage 4 joint gene + SNP fine-mapping."""
+
+    block_id: str
+    z_gwas: np.ndarray
+    ld_ref: np.ndarray
+    grex_weights: np.ndarray
+    gene_ids: List[str]
+    snp_ids: Optional[List[str]] = None
+    ld_alt_panel: Optional[np.ndarray] = None
+    ld_null_emp: Optional[np.ndarray] = None  # deprecated alias for ld_alt_panel
+    n_ref: Optional[int] = None
+    gene_cones: Optional[Dict[str, BiologicalCone]] = None
+
+    def get_comparator_ld(self) -> Optional[np.ndarray]:
+        return self.ld_alt_panel if self.ld_alt_panel is not None else self.ld_null_emp
+
+
+@dataclass(frozen=True)
+class RunConfig:
+    """Unified frozen configuration covering all 6 stages and GeneSetEngine (hashed into ledger.json)."""
+
+    package_version: str = "1.1.0"
+    bar_increment: int = BAR_INCREMENT
+    # Stage 1: weights
+    huber_k: float = 1.345
+    lambda1: float = 0.02
+    lambda2: float = 0.05
+    cv_folds: int = 5
+    cv_r2_min: float = 0.01
+    cv_p_max: float = 0.05
+    # Stage 2: LD audit
+    max_shrinkage_rho: float = 0.25
+    ld_eps_threshold: float = 0.25
+    # Stage 4: fine-mapping & screening
+    alpha_level1: float = 0.05
+    gw_fdr_q: float = 0.05
+    selective_fdr_q: float = 0.05
+    susie_L: int = 5
+    prior_gene_weight: float = 1.0
+    prior_snp_weight: float = 1.0
+    use_group_prior_em: bool = True
+    cs_coverage: float = 0.95
+    cs_purity_threshold: float = 0.50
+    # Stage 6: ledger gates
+    pip_threshold: float = 0.80
+    f_stat_threshold: float = 10.0
+    pph4_threshold: float = 0.80
+    require_coloc_for_h2: bool = False
+    require_cs_purity_for_h2: bool = True
+    # Pathway engine
+    hub_share_threshold: float = 0.50
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    def config_sha256(self) -> str:
+        payload = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()

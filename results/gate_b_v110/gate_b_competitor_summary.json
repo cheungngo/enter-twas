@@ -1,0 +1,38 @@
+{
+  "bar_increment": 0,
+  "design": "8 gene-causal blocks (5% eQTL outliers) + 8 SNP-only pleiotropy blocks + 24 null blocks; true correlated RSS noise N(0, R) and finite-sample estimated eQTL weights (N_eQTL=250)",
+  "elapsed_sec": 1.32,
+  "enter_twas_fitted_pip_brier": 0.05,
+  "gate": "Gate_B_Competitor_Family_Benchmarks",
+  "methods": {
+    "Enter_TWAS_v1.1.0_H2": {
+      "fdr": 0.0,
+      "fn": 3,
+      "fp": 0,
+      "power": 0.625,
+      "tp": 5
+    },
+    "Marginal_TWAS_BH05": {
+      "fdr": 0.5294,
+      "fn": 0,
+      "fp": 9,
+      "power": 1.0,
+      "tp": 8
+    },
+    "Marginal_TWAS_Bonferroni": {
+      "fdr": 0.5,
+      "fn": 0,
+      "fp": 8,
+      "power": 1.0,
+      "tp": 8
+    },
+    "cTWAS_style_OLS_JointSuSiE_PIP80": {
+      "fdr": 0.0,
+      "fn": 6,
+      "fp": 0,
+      "power": 0.25,
+      "tp": 2
+    }
+  },
+  "version": "1.1.0"
+}

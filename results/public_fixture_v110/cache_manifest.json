@@ -1,0 +1,49 @@
+{
+  "config_sha256": "54baa0552c1c6e6c261c93ab2fb337b29475dd6368a9ca7742e1019d7f265089",
+  "files": {
+    "DEVIATIONS.md": {
+      "bytes": 640,
+      "role": "OUTPUT",
+      "sha256": "94ffab14f8c5f2f9675dcfb8726c02eed265edca230e79cb83efce876b3342be",
+      "status": "PINNED_MATCH"
+    },
+    "MASTER_summary.txt": {
+      "bytes": 339,
+      "role": "OUTPUT",
+      "sha256": "38f49cecd1af881730081338a8cac31858ea5235b8ee55594fdd9608e5206888",
+      "status": "PINNED_MATCH"
+    },
+    "external/gwas_sumstats.tsv": {
+      "bytes": 434,
+      "role": "INPUT",
+      "sha256": "f378bb4824a5542e9562706f46ce4b04fb6b153e80f53ba37427cca8b4629d0f",
+      "status": "PINNED_MATCH"
+    },
+    "external/ld_matrix.npy": {
+      "bytes": 1928,
+      "role": "INPUT",
+      "sha256": "19da6ac3a9c7e55246de97c261e972c282d13dbdec38ab2aa4bb39ca2d6c8565",
+      "status": "PINNED_MATCH"
+    },
+    "external/ref_snps.tsv": {
+      "bytes": 297,
+      "role": "INPUT",
+      "sha256": "33de460a9edb4bd43fd69ba35e4a5dffcd6e2e87284e544050c3538d00607196",
+      "status": "PINNED_MATCH"
+    },
+    "ledger.json": {
+      "bytes": 6465,
+      "role": "OUTPUT",
+      "sha256": "51db42b21a2d370d83b417d565dd4ba3bb6d6eb4c50681307c8087408728a666",
+      "status": "PINNED_MATCH"
+    },
+    "ledger_genes.csv": {
+      "bytes": 633,
+      "role": "OUTPUT",
+      "sha256": "28265bab56a493315fd720f9700ee24f2e5342780c7775fa1a40537057fc5e26",
+      "status": "PINNED_MATCH"
+    }
+  },
+  "package_version": "1.1.0",
+  "study_name": "Enter-TWAS-v1.1.0-Public-Fixture"
+}

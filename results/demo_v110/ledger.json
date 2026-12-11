@@ -1,0 +1,302 @@
+{
+  "bar_increment": 0,
+  "config": {
+    "bar_increment": 0,
+    "max_cv_p": 0.05,
+    "max_ld_eps_g": 0.25,
+    "min_cv_r2": 0.01,
+    "min_f_stat": 10.0,
+    "min_pip": 0.8,
+    "min_pph4": 0.8,
+    "require_coloc_for_h2": false,
+    "require_comparator_ld_for_h2": false,
+    "require_cs_purity_for_h2": true,
+    "run_config": {
+      "alpha_level1": 0.05,
+      "bar_increment": 0,
+      "cs_coverage": 0.95,
+      "cs_purity_threshold": 0.5,
+      "cv_folds": 5,
+      "cv_p_max": 0.05,
+      "cv_r2_min": 0.01,
+      "f_stat_threshold": 10.0,
+      "gw_fdr_q": 0.05,
+      "hub_share_threshold": 0.5,
+      "huber_k": 1.345,
+      "lambda1": 0.02,
+      "lambda2": 0.05,
+      "ld_eps_threshold": 0.25,
+      "max_shrinkage_rho": 0.25,
+      "package_version": "1.1.0",
+      "pip_threshold": 0.8,
+      "pph4_threshold": 0.8,
+      "prior_gene_weight": 1.0,
+      "prior_snp_weight": 1.0,
+      "require_coloc_for_h2": false,
+      "require_cs_purity_for_h2": true,
+      "selective_fdr_q": 0.05,
+      "susie_L": 5,
+      "use_group_prior_em": true
+    }
+  },
+  "config_sha256": "54baa0552c1c6e6c261c93ab2fb337b29475dd6368a9ca7742e1019d7f265089",
+  "extra_metadata": {
+    "cross_ancestry_status": null,
+    "n_gene_sets": 1
+  },
+  "package_version": "1.1.0",
+  "records": [
+    {
+      "block_id": "DEMO_BLK1_CAUSAL",
+      "cone_key": "UBERON:0000956|eqtl|adult|disease-liability",
+      "cv_r2_pass": null,
+      "f_stat": 32.0,
+      "fit_status": "FITTED",
+      "gate_statuses": {
+        "coloc_pph4": "PASS",
+        "cone_audit": "PASS",
+        "cs_purity": "PASS",
+        "f_stat": "PASS",
+        "ld_eps_g": "PASS",
+        "pip": "PASS",
+        "tap_jamming": "PASS",
+        "twas_gw_bh": "PASS",
+        "twas_selective_bh_diag": "PASS",
+        "weight_cv_r2": "NOT_EVALUATED"
+      },
+      "gene_id": "G_CAUSAL",
+      "glassy_ld_jamming": false,
+      "gw_bh_pass": true,
+      "h2_route": "JOINT_FINEMAP_AND_COLOC",
+      "h3_clinical": [
+        {
+          "drug_or_intervention": "DemoCompound",
+          "evidence_summary": "Orthogonal H3 preclinical note",
+          "gene_id": "G_CAUSAL",
+          "reference_url": null,
+          "source": "LINCS"
+        }
+      ],
+      "has_h3_evidence": true,
+      "in_pure_cs": true,
+      "ld_eps_g": 0.0,
+      "mechanistic_claim": {
+        "bar_increment": 0,
+        "h2_route": "JOINT_FINEMAP_AND_COLOC",
+        "tier": "H2_FINEMAP_COLOC"
+      },
+      "notes": [
+        "Met prespecified H2_FINEMAP_COLOC criteria (H3 clinical remains orthogonal; BAR_INCREMENT=0)."
+      ],
+      "observed_signature": {
+        "ld_eps_g": 0.0,
+        "pip": 0.9971472856168708,
+        "twas_p": 8.944054536405305e-14,
+        "twas_z": 7.455628336333841
+      },
+      "pip": 0.9971472856168708,
+      "pp_h4": 0.94,
+      "primary_cone_discordance": false,
+      "record_digest": "e37178583444af7023d3ec61",
+      "rubric": {
+        "assumptions": "Single prespecified GW-BH gate for H1; distinct H2_FINEMAPPED vs H2_FINEMAP_COLOC tiers; BAR_INCREMENT = 0.",
+        "claim_scope": "Dual-ledger gene classification (fitted block)",
+        "evidence_tier": "H2_FINEMAP_COLOC",
+        "failure_mode": "Statistical fine-mapping tier is not a closed causal or clinical proof."
+      },
+      "selective_bh_pass": true,
+      "tier": "H2_FINEMAP_COLOC",
+      "twas_p": 8.944054536405305e-14,
+      "twas_z": 7.455628336333841
+    },
+    {
+      "block_id": "DEMO_BLK1_CAUSAL",
+      "cone_key": "UBERON:0000956|eqtl|adult|disease-liability",
+      "cv_r2_pass": null,
+      "f_stat": 18.0,
+      "fit_status": "FITTED",
+      "gate_statuses": {
+        "coloc_pph4": "FAIL",
+        "cone_audit": "NOT_EVALUATED",
+        "cs_purity": "FAIL",
+        "f_stat": "PASS",
+        "ld_eps_g": "PASS",
+        "pip": "FAIL",
+        "tap_jamming": "PASS",
+        "twas_gw_bh": "FAIL",
+        "twas_selective_bh_diag": "FAIL",
+        "weight_cv_r2": "NOT_EVALUATED"
+      },
+      "gene_id": "G_BYSTANDER",
+      "glassy_ld_jamming": false,
+      "gw_bh_pass": false,
+      "h2_route": null,
+      "h3_clinical": [],
+      "has_h3_evidence": false,
+      "in_pure_cs": false,
+      "ld_eps_g": 0.0,
+      "mechanistic_claim": {
+        "bar_increment": 0,
+        "h2_route": null,
+        "tier": "H0"
+      },
+      "notes": [
+        "Did not pass H1 GW-BH FDR / weight-predictivity gate.",
+        "PIP=0.088 < 0.8.",
+        "Blocked by credible-set purity threshold."
+      ],
+      "observed_signature": {
+        "ld_eps_g": 0.0,
+        "pip": 0.08792643297868219,
+        "twas_p": 0.15207286458838187,
+        "twas_z": 1.4322479807569461
+      },
+      "pip": 0.08792643297868219,
+      "pp_h4": 0.12,
+      "primary_cone_discordance": false,
+      "record_digest": "1eb2aaa62813da34c9c251d1",
+      "rubric": {
+        "assumptions": "Single prespecified GW-BH gate for H1; distinct H2_FINEMAPPED vs H2_FINEMAP_COLOC tiers; BAR_INCREMENT = 0.",
+        "claim_scope": "Dual-ledger gene classification (fitted block)",
+        "evidence_tier": "H0",
+        "failure_mode": "Statistical fine-mapping tier is not a closed causal or clinical proof."
+      },
+      "selective_bh_pass": false,
+      "tier": "H0",
+      "twas_p": 0.15207286458838187,
+      "twas_z": 1.4322479807569461
+    },
+    {
+      "block_id": "DEMO_BLK2_NULL",
+      "cone_key": "default",
+      "cv_r2_pass": null,
+      "f_stat": 15.0,
+      "fit_status": "SCREENED_OUT",
+      "gate_statuses": {
+        "coloc_pph4": "PASS",
+        "cone_audit": "NOT_EVALUATED",
+        "cs_purity": "NOT_EVALUATED",
+        "f_stat": "PASS",
+        "ld_eps_g": "PASS",
+        "pip": "NOT_EVALUATED",
+        "tap_jamming": "NOT_EVALUATED",
+        "twas_gw_bh": "FAIL",
+        "twas_selective_bh_diag": "FAIL",
+        "weight_cv_r2": "NOT_EVALUATED"
+      },
+      "gene_id": "G_NULL_A",
+      "glassy_ld_jamming": null,
+      "gw_bh_pass": false,
+      "h2_route": "EXTERNAL_COLOC_ONLY_UNFITTED",
+      "h3_clinical": [],
+      "has_h3_evidence": false,
+      "in_pure_cs": null,
+      "ld_eps_g": 0.0,
+      "mechanistic_claim": {
+        "bar_increment": 0,
+        "h2_route": "EXTERNAL_COLOC_ONLY_UNFITTED",
+        "tier": "H0"
+      },
+      "notes": [
+        "Blocked from H2: block was SCREENED_OUT; external PP.H4 cannot bypass fine-mapping."
+      ],
+      "observed_signature": {
+        "fit_status": "SCREENED_OUT",
+        "twas_p": 0.8913514901687201,
+        "twas_z": 0.13659428993336256
+      },
+      "pip": {
+        "__missing__": true,
+        "detail": "Block DEMO_BLK2_NULL screened out at Level 1",
+        "reason": "NOT_EVALUATED"
+      },
+      "pp_h4": 0.95,
+      "primary_cone_discordance": false,
+      "record_digest": "3bc288d9c15151f8dbfffda3",
+      "rubric": {
+        "assumptions": "Single prespecified GW-BH gate for H1; BAR_INCREMENT = 0.",
+        "claim_scope": "Dual-ledger gene classification (unfitted block)",
+        "evidence_tier": "H0",
+        "failure_mode": "Unfitted block refuses H2 promotion regardless of external PP.H4."
+      },
+      "selective_bh_pass": false,
+      "tier": "H0",
+      "twas_p": 0.8913514901687201,
+      "twas_z": 0.13659428993336256
+    },
+    {
+      "block_id": "DEMO_BLK2_NULL",
+      "cone_key": "default",
+      "cv_r2_pass": null,
+      "f_stat": 12.0,
+      "fit_status": "SCREENED_OUT",
+      "gate_statuses": {
+        "coloc_pph4": "FAIL",
+        "cone_audit": "NOT_EVALUATED",
+        "cs_purity": "NOT_EVALUATED",
+        "f_stat": "PASS",
+        "ld_eps_g": "PASS",
+        "pip": "NOT_EVALUATED",
+        "tap_jamming": "NOT_EVALUATED",
+        "twas_gw_bh": "FAIL",
+        "twas_selective_bh_diag": "FAIL",
+        "weight_cv_r2": "NOT_EVALUATED"
+      },
+      "gene_id": "G_NULL_B",
+      "glassy_ld_jamming": null,
+      "gw_bh_pass": false,
+      "h2_route": null,
+      "h3_clinical": [],
+      "has_h3_evidence": false,
+      "in_pure_cs": null,
+      "ld_eps_g": 0.0,
+      "mechanistic_claim": {
+        "bar_increment": 0,
+        "h2_route": null,
+        "tier": "H0"
+      },
+      "notes": [],
+      "observed_signature": {
+        "fit_status": "SCREENED_OUT",
+        "twas_p": 0.7115095045988291,
+        "twas_z": 0.3698295386282181
+      },
+      "pip": {
+        "__missing__": true,
+        "detail": "Block DEMO_BLK2_NULL screened out at Level 1",
+        "reason": "NOT_EVALUATED"
+      },
+      "pp_h4": 0.05,
+      "primary_cone_discordance": false,
+      "record_digest": "b4466f2670129d187bbfdf4d",
+      "rubric": {
+        "assumptions": "Single prespecified GW-BH gate for H1; BAR_INCREMENT = 0.",
+        "claim_scope": "Dual-ledger gene classification (unfitted block)",
+        "evidence_tier": "H0",
+        "failure_mode": "Unfitted block refuses H2 promotion regardless of external PP.H4."
+      },
+      "selective_bh_pass": false,
+      "tier": "H0",
+      "twas_p": 0.7115095045988291,
+      "twas_z": 0.3698295386282181
+    }
+  ],
+  "stage_manifest": {
+    "GeneSetEngine": "EXECUTED_LD_AWARE_GLS",
+    "Stage1_Weights": "PRECOMPUTED_IN_BLOCKS",
+    "Stage2_LDAudit": "EXECUTED_PER_BLOCK_AND_PER_GENE_EPS_G",
+    "Stage3_Cascade": "EXECUTED",
+    "Stage4_FineMap": "EXECUTED_BH_LEVEL1_AND_EB_SUSIE",
+    "Stage5_CrossAncestry": "SKIPPED_NO_ANCESTRY_PROFILES",
+    "Stage6_DualLedger": "EXECUTED"
+  },
+  "study_name": "Enter-TWAS-v1.1.0-Demo",
+  "tier_counts": {
+    "H0": 3,
+    "H1": 0,
+    "H2_FINEMAPPED": 0,
+    "H2_FINEMAP_COLOC": 1,
+    "H2_TOTAL": 1,
+    "H3_FLAGGED": 1
+  }
+}

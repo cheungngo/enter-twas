@@ -1,0 +1,5 @@
+=== Enter-TWAS-v1.1.0-Public-Fixture MASTER SUMMARY (enter_twas v1.1.0) ===
+Standing Runtime Invariant: BAR_INCREMENT = 0 | bot_MISS != 0.0
+Config SHA256: 54baa0552c1c6e6c261c93ab2fb337b29475dd6368a9ca7742e1019d7f265089
+Counts: H0=1 | H1=1 | H2_FINEMAPPED=0 | H2_FINEMAP_COLOC=0 | H3_Flagged=0
+Genes Meeting Prespecified H2 Criteria: None

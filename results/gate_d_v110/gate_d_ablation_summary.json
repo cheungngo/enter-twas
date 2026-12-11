@@ -1,0 +1,75 @@
+{
+  "ablations": {
+    "Ablate_DualLedger_RawPIP80": {
+      "fdr": 0.0,
+      "fitted_blocks": 16,
+      "fn": 1,
+      "fp": 0,
+      "pip_brier": 0.0335,
+      "power": 0.9,
+      "tp": 9
+    },
+    "Ablate_GroupPriorEM": {
+      "fdr": 0.0,
+      "fitted_blocks": 16,
+      "fn": 2,
+      "fp": 0,
+      "pip_brier": 0.0147,
+      "power": 0.8,
+      "tp": 8
+    },
+    "Ablate_Huber_Use_OLS": {
+      "fdr": 0.0,
+      "fitted_blocks": 16,
+      "fn": 10,
+      "fp": 0,
+      "pip_brier": 0.2798,
+      "power": 0.0,
+      "tp": 0
+    },
+    "Ablate_LDAudit_NoShrink": {
+      "fdr": 0.0,
+      "fitted_blocks": 16,
+      "fn": 1,
+      "fp": 0,
+      "pip_brier": 0.0335,
+      "power": 0.9,
+      "tp": 9
+    },
+    "Full_Enter_TWAS_v1.1.0": {
+      "fdr": 0.0,
+      "fitted_blocks": 16,
+      "fn": 1,
+      "fp": 0,
+      "pip_brier": 0.0335,
+      "power": 0.9,
+      "tp": 9
+    }
+  },
+  "bar_increment": 0,
+  "elapsed_sec": 2.85,
+  "gate": "Gate_D_Ablations_and_Math_Verification",
+  "mathematical_verifications": {
+    "ACAT_p1_Stability_S1": {
+      "p_acat_1e10_and_1": 2.0000012757037666e-10,
+      "verified": true
+    },
+    "Proposition_A5_Monotone_Quarantine": {
+      "primary_cone_discordance": false,
+      "quarantined_layers": [
+        "pQTL"
+      ],
+      "verified": true
+    },
+    "Proposition_A6_BAR_INCREMENT_Zero": {
+      "bar_increment": 0,
+      "verified": true
+    },
+    "Theorem_A1_OperatorNorm_Bound": {
+      "max_empirical_eps_g": 1.073875,
+      "theoretical_upper_bound": 8.650038,
+      "verified": true
+    }
+  },
+  "version": "1.1.0"
+}

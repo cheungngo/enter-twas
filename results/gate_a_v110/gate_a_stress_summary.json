@@ -1,0 +1,61 @@
+{
+  "bar_increment": 0,
+  "elapsed_sec": 1.08,
+  "gate": "Gate_A_Stress_Benchmarks",
+  "noise_model": "True correlated RSS N(0, R_gwas); finite-sample estimated eQTL weights where noted",
+  "regimes": {
+    "R1_Outlier_Weights": {
+      "huber_mean_l2": 0.288,
+      "huber_test_spearman_r": 0.8112,
+      "l2_error_reduction_pct": 82.88,
+      "ols_ridge_mean_l2": 1.6827,
+      "ols_ridge_test_spearman_r": 0.376,
+      "setting": "n=200, p=15, 8% symmetric +/-18 SD outliers, 25 replicates"
+    },
+    "R2_Global_Null_EstimatedWeights": {
+      "bh_level1_survived_blocks": 0,
+      "h1_false_positives": 0,
+      "h2_false_positives": 0,
+      "lambda_GC": 0.9662,
+      "n_blocks": 60,
+      "n_genes": 120
+    },
+    "R3_SNP_Only_Pleiotropy": {
+      "mean_max_snp_pip": 0.9841,
+      "mean_tagged_gene_pip": 0.0987,
+      "n_rep": 40,
+      "spurious_gene_pip80_rate": 0.0
+    },
+    "R4_Separate_LD_Mismatch": {
+      "allele_swap_detected_indices": [
+        4
+      ],
+      "allele_swap_eps_op": 0.5209,
+      "allele_swap_exact_recovery": true,
+      "ancestry_drift_eps_op": 2.062,
+      "ancestry_drift_mismatch_type": "LOCALIZED_ALLELE_SWAP",
+      "ancestry_drift_variance_inflation": true
+    },
+    "R5_Cone_Quarantine_REML": {
+      "cross_cone_q_omitted": true,
+      "exact_min_attainable_p": 0.5,
+      "primary_cone_discordance": false,
+      "secondary_layer_quarantined": [
+        "pQTL_blood"
+      ]
+    },
+    "R6_CrossAncestry_Honesty": {
+      "concordant_ci95": [
+        0.8917,
+        1.0295
+      ],
+      "concordant_r_deattenuated": 0.9606,
+      "concordant_r_raw": 0.8519,
+      "degenerate_wedge_emits_sentinel": true,
+      "degenerate_wedge_status": "DEGENERATE_ORTHANT_WEDGE",
+      "opposite_signed_log_bm_contraction": 1.0,
+      "opposite_signed_overlap": -1.0
+    }
+  },
+  "version": "1.1.0"
+}

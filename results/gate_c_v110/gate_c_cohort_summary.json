@@ -1,0 +1,102 @@
+{
+  "bar_increment": 0,
+  "elapsed_sec_frozen": 599.3,
+  "empirical_variance_attenuation_lambda_gc": {
+    "epistemic_note": "Under polygenicity, elevated raw lambda_GC reflects both true polygenic architecture and correlated pathway inflation; Frame-Perturb attenuation is reported as empirical variance reduction rather than null calibration (LDSC intercept is needed to separate polygenicity).",
+    "traits": [
+      {
+        "post_frame_perturb_lambda_gc": 1.568,
+        "raw_lambda_gc": 4.6425,
+        "trait": "SCZ2026_EUR"
+      },
+      {
+        "post_frame_perturb_lambda_gc": 1.438,
+        "raw_lambda_gc": 4.0812,
+        "trait": "BIP_EUR"
+      },
+      {
+        "post_frame_perturb_lambda_gc": 1.4726,
+        "raw_lambda_gc": 4.1149,
+        "trait": "MDD"
+      },
+      {
+        "post_frame_perturb_lambda_gc": 1.2745,
+        "raw_lambda_gc": 3.8057,
+        "trait": "ANX_CC"
+      },
+      {
+        "post_frame_perturb_lambda_gc": 1.3847,
+        "raw_lambda_gc": 4.2675,
+        "trait": "PTSD"
+      },
+      {
+        "post_frame_perturb_lambda_gc": 1.0054,
+        "raw_lambda_gc": 2.8961,
+        "trait": "OCD"
+      },
+      {
+        "post_frame_perturb_lambda_gc": 1.0446,
+        "raw_lambda_gc": 3.2549,
+        "trait": "ALZ"
+      },
+      {
+        "post_frame_perturb_lambda_gc": 1.3925,
+        "raw_lambda_gc": 3.946,
+        "trait": "LIFESPAN"
+      },
+      {
+        "post_frame_perturb_lambda_gc": 0.977,
+        "raw_lambda_gc": 2.0078,
+        "trait": "BIP_EAS"
+      }
+    ]
+  },
+  "gate": "Gate_C_RealCohort_086S_v2",
+  "pathway_tower_cut": {
+    "alpha2_selective": 0.017773,
+    "blocks_surviving": 91,
+    "blocks_total": 256,
+    "evidence_unit": "Pathway-set block SuSiE model (does not imply single-gene causality)",
+    "n_pathways_pip_ge_080": 1,
+    "top_pathway": {
+      "cross_cohort_replication": {
+        "SCZ2026_EAS_z": 4.7366,
+        "SCZ_TRS_z": 4.4658,
+        "shared_instrument_caveat": "SCZ2026_EAS TWAS scores were computed using EUR-derived cis-eQTL weights; independent ancestry-matched eQTL panels are required for full cross-ancestry independence."
+      },
+      "eta_1": 0.1561,
+      "pathway": "KEGG_LTP_ALL",
+      "pathway_block_susie_pip": 0.8253,
+      "top_hub_gene": "MAPK3",
+      "trait": "SCZ2026_EUR",
+      "z_m2": 5.0038,
+      "z_nomhc": 5.0038
+    }
+  },
+  "qc_summary": {
+    "deduplicated_trait": {
+      "demoted": "ANX_STROM_2026",
+      "n_shared_genes": 16254,
+      "pearson_r": 0.998731,
+      "retained": "ANX_CC"
+    },
+    "quarantined_trait": {
+      "kappa": 661.357,
+      "lambda_gc_raw": 5.0262,
+      "n_genes": 2935,
+      "n_shared": 139,
+      "reason": "Sparse coverage and severe LD/covariance ill-conditioning (lambda_GC > 2.5 quarantine gate)",
+      "trait": "FTD"
+    },
+    "traits_qc_pass": 32,
+    "traits_quarantined": 1,
+    "traits_total": 33
+  },
+  "source_cohort": "Study 086S_EnterTWAS_v2 (Pan-Psychiatric Ageing-Pathway Enter-TWAS, 51 sets x 33 GWAS traits)",
+  "top25_pan_psychiatric_ageing_genes_ld_partition": {
+    "chr3p21_ld_block": 7,
+    "independent_loci": 14,
+    "mhc_6p21": 4
+  },
+  "version": "1.1.0"
+}

@@ -1,0 +1,418 @@
+"""Allele-harmonizing I/O, LD validation, PredictDB/FUSION weight loaders, and QC checks (v1.1.0).
+
+Fixes implemented for v1.1.0:
+  - I4: Removed 'MAF' from EAF aliases; refuses palindromic resolution without true EAF.
+  - I5: Checks allele-set compatibility BEFORE palindromic EAF logic (rejects A/G vs A/T).
+  - I6: Validates unique SNP IDs in ref_df and renames columns before merge (no suffix collision).
+  - I7: Records n_nonfinite_dropped in df.attrs instead of silently dropping rows.
+  - I8: Supports LD SNP manifest alignment, allele-sign flipping, symmetry, unit-diagonal, and PSD checks.
+  - PredictDB (.db / .tsv) and FUSION (.tsv) pre-computed weight loaders.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import pandas as pd
+from scipy.stats import norm
+
+from .types import MissingReason, MissingSentinel, SentinelArray, is_missing
+
+_COMPLEMENT: Dict[str, str] = {"A": "T", "T": "A", "C": "G", "G": "C"}
+_PALINDROMIC_PAIRS = {("A", "T"), ("T", "A"), ("C", "G"), ("G", "C")}
+
+
+def _clean_allele(s: pd.Series) -> pd.Series:
+    return s.astype(str).str.strip().str.upper()
+
+
+def _complement_allele(a: str) -> str:
+    return "".join(_COMPLEMENT.get(ch, "?") for ch in a)
+
+
+def load_gwas_sumstats(path: str, sep: Optional[str] = None) -> pd.DataFrame:
+    """Load GWAS or eQTL summary statistics preserving SNP, A1, A2, Z, BETA, SE, P, N, CHR, BP, EAF.
+
+    Note (I4): 'MAF' is intentionally EXCLUDED from EAF aliases because MAF <= 0.5
+    cannot distinguish effect-allele strand for palindromic SNPs.
+    """
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"Summary statistics file not found: {path}")
+    df = pd.read_csv(p, sep=sep if sep is not None else ("," if p.suffix.lower() == ".csv" else "\t"))
+    col_map = {c.strip().upper(): c for c in df.columns}
+
+    def _pick(candidates: Sequence[str]) -> Optional[str]:
+        for cand in candidates:
+            if cand in col_map:
+                return col_map[cand]
+        return None
+
+    snp_c = _pick(["SNP", "RSID", "VARIANT_ID", "ID", "MARKERNAME"])
+    a1_c = _pick(["A1", "EFFECT_ALLELE", "EA", "ALT"])
+    a2_c = _pick(["A2", "OTHER_ALLELE", "NEA", "REF"])
+    z_c = _pick(["Z", "ZSCORE", "Z_SCORE", "TSTAT"])
+    b_c = _pick(["BETA", "EFFECT", "B", "LOG_OR"])
+    se_c = _pick(["SE", "STDERR", "SE_BETA"])
+    p_c = _pick(["P", "PVAL", "P_VALUE", "PVALUE"])
+    n_c = _pick(["N", "NEFF", "N_EFF", "OBS_CT"])
+    eaf_c = _pick(["EAF", "FRQ", "FREQ", "A1_FREQ", "AF", "AF1"])  # I4: NO 'MAF'!
+    chr_c = _pick(["CHR", "CHROM", "#CHROM"])
+    bp_c = _pick(["BP", "POS", "POSITION"])
+
+    if not (snp_c and a1_c and a2_c):
+        raise ValueError(f"Missing required SNP/A1/A2 columns in {path}; found {list(df.columns)}")
+
+    out = pd.DataFrame({
+        "SNP": df[snp_c].astype(str).str.strip(),
+        "A1": _clean_allele(df[a1_c]),
+        "A2": _clean_allele(df[a2_c]),
+    })
+
+    if z_c is not None:
+        out["Z"] = pd.to_numeric(df[z_c], errors="coerce")
+    elif b_c is not None and se_c is not None:
+        beta = pd.to_numeric(df[b_c], errors="coerce")
+        se = pd.to_numeric(df[se_c], errors="coerce")
+        out["BETA"] = beta
+        out["SE"] = se
+        out["Z"] = np.where(se > 0, beta / se, np.nan)
+    elif p_c is not None and b_c is not None:
+        pval = np.clip(pd.to_numeric(df[p_c], errors="coerce"), 1e-300, 1.0)
+        beta = pd.to_numeric(df[b_c], errors="coerce")
+        out["BETA"] = beta
+        out["P"] = pval
+        out["Z"] = np.sign(beta) * norm.isf(pval / 2.0)
+    else:
+        raise ValueError(f"Need Z, (BETA, SE), or (P, BETA) in {path}")
+
+    if b_c is not None and "BETA" not in out:
+        out["BETA"] = pd.to_numeric(df[b_c], errors="coerce")
+    if se_c is not None and "SE" not in out:
+        out["SE"] = pd.to_numeric(df[se_c], errors="coerce")
+    if p_c is not None and "P" not in out:
+        out["P"] = pd.to_numeric(df[p_c], errors="coerce")
+    if n_c is not None:
+        out["N"] = pd.to_numeric(df[n_c], errors="coerce")
+    if eaf_c is not None:
+        out["EAF"] = pd.to_numeric(df[eaf_c], errors="coerce")
+    if chr_c is not None:
+        out["CHR"] = df[chr_c]
+    if bp_c is not None:
+        out["BP"] = pd.to_numeric(df[bp_c], errors="coerce")
+
+    n_before = len(out)
+    finite_mask = np.isfinite(out["Z"].to_numpy(dtype=float))
+    n_dropped = int(n_before - np.sum(finite_mask))
+    out = out.loc[finite_mask].reset_index(drop=True)
+    out.attrs["n_nonfinite_dropped"] = n_dropped
+    out.attrs["source_path"] = str(p)
+    return out
+
+
+def harmonize_alleles(
+    ref_df: pd.DataFrame,
+    query_df: pd.DataFrame,
+    value_col: str = "Z",
+    resolve_palindromic_eaf: bool = False,
+    eaf_ambig_low: float = 0.42,
+    eaf_ambig_high: float = 0.58,
+) -> Tuple[SentinelArray, Dict[str, int]]:
+    """Vectorized allele harmonization of query_df onto ref_df SNP order and allele coding.
+
+    Fixes (I5, I6):
+      - Validates ref_df has unique SNP IDs (raises ValueError on duplicates).
+      - Renames query value column internally so it never collides with ref_df columns.
+      - Checks allele-set compatibility BEFORE any palindromic EAF logic (A/G vs A/T is rejected).
+      - Tags palindromic drops with MissingReason.PALINDROMIC_DROPPED.
+    """
+    for req in ("SNP", "A1", "A2"):
+        if req not in ref_df.columns or req not in query_df.columns:
+            raise ValueError(f"Both ref_df and query_df must contain column '{req}'.")
+    if value_col not in query_df.columns:
+        raise ValueError(f"query_df missing value_col '{value_col}'.")
+    if ref_df["SNP"].duplicated().any():
+        raise ValueError("ref_df contains duplicate SNP IDs; deduplicate before harmonization.")
+
+    ref_work = pd.DataFrame({
+        "SNP": ref_df["SNP"].astype(str).str.strip(),
+        "R_A1": _clean_allele(ref_df["A1"]),
+        "R_A2": _clean_allele(ref_df["A2"]),
+        "_row_order": np.arange(len(ref_df), dtype=int),
+    })
+    if "EAF" in ref_df.columns:
+        ref_work["R_EAF"] = pd.to_numeric(ref_df["EAF"], errors="coerce")
+
+    q_dedup = query_df.drop_duplicates(subset=["SNP"], keep="first")
+    q_work = pd.DataFrame({
+        "SNP": q_dedup["SNP"].astype(str).str.strip(),
+        "Q_A1": _clean_allele(q_dedup["A1"]),
+        "Q_A2": _clean_allele(q_dedup["A2"]),
+        "Q_VAL_TMP": pd.to_numeric(q_dedup[value_col], errors="coerce"),
+    })
+    if "EAF" in q_dedup.columns:
+        q_work["Q_EAF"] = pd.to_numeric(q_dedup["EAF"], errors="coerce")
+
+    merged = ref_work.merge(q_work, on="SNP", how="left").sort_values("_row_order")
+
+    items: List[Any] = []
+    report = {
+        "matched": 0,
+        "flipped": 0,
+        "ambiguous_dropped": 0,
+        "incompatible_dropped": 0,
+        "missing": 0,
+    }
+
+    has_eaf = ("R_EAF" in merged.columns) and ("Q_EAF" in merged.columns)
+    for row in merged.itertuples(index=False):
+        val = getattr(row, "Q_VAL_TMP")
+        qa1 = getattr(row, "Q_A1")
+        qa2 = getattr(row, "Q_A2")
+        if pd.isna(qa1) or pd.isna(qa2) or pd.isna(val) or not np.isfinite(float(val)):
+            report["missing"] += 1
+            items.append(MissingSentinel(MissingReason.MISSING_INSTRUMENT, f"{row.SNP}: missing in query"))
+            continue
+
+        ra1, ra2 = str(row.R_A1), str(row.R_A2)
+        qa1_s, qa2_s = str(qa1), str(qa2)
+        v_f = float(val)
+
+        # I5: Check allele-set compatibility FIRST (exact or complement pair)
+        c_qa1, c_qa2 = _complement_allele(qa1_s), _complement_allele(qa2_s)
+        same_pair = (qa1_s == ra1 and qa2_s == ra2) or (qa1_s == ra2 and qa2_s == ra1)
+        comp_pair = (c_qa1 == ra1 and c_qa2 == ra2) or (c_qa1 == ra2 and c_qa2 == ra1)
+        if not (same_pair or comp_pair):
+            report["incompatible_dropped"] += 1
+            items.append(
+                MissingSentinel(
+                    MissingReason.INVALID_INPUT,
+                    f"{row.SNP}: incompatible alleles query=({qa1_s}/{qa2_s}) vs ref=({ra1}/{ra2})",
+                )
+            )
+            continue
+
+        is_pal = (ra1, ra2) in _PALINDROMIC_PAIRS
+        if is_pal:
+            if resolve_palindromic_eaf and has_eaf:
+                reaf = getattr(row, "R_EAF")
+                qeaf = getattr(row, "Q_EAF")
+                if (
+                    pd.notna(reaf)
+                    and pd.notna(qeaf)
+                    and not (eaf_ambig_low <= float(reaf) <= eaf_ambig_high)
+                    and not (eaf_ambig_low <= float(qeaf) <= eaf_ambig_high)
+                ):
+                    same_side = (float(reaf) < 0.5) == (float(qeaf) < 0.5)
+                    if same_side:
+                        report["matched"] += 1
+                        items.append(v_f)
+                    else:
+                        report["flipped"] += 1
+                        items.append(-v_f)
+                    continue
+            report["ambiguous_dropped"] += 1
+            items.append(
+                MissingSentinel(
+                    MissingReason.PALINDROMIC_DROPPED,
+                    f"{row.SNP}: palindromic ({ra1}/{ra2}) dropped",
+                )
+            )
+            continue
+
+        # Non-palindromic match or flip
+        if (qa1_s == ra1 and qa2_s == ra2) or (c_qa1 == ra1 and c_qa2 == ra2):
+            report["matched"] += 1
+            items.append(v_f)
+        else:
+            report["flipped"] += 1
+            items.append(-v_f)
+
+    return SentinelArray(items), report
+
+
+def harmonize_weights(
+    ref_df: pd.DataFrame,
+    weights_df: pd.DataFrame,
+    weight_col: str = "WEIGHT",
+    resolve_palindromic_eaf: bool = False,
+) -> Tuple[SentinelArray, Dict[str, int]]:
+    """Allele-harmonize pre-computed cis-eQTL weights onto ref_df."""
+    return harmonize_alleles(
+        ref_df, weights_df, value_col=weight_col, resolve_palindromic_eaf=resolve_palindromic_eaf
+    )
+
+
+def load_predictdb_weights(path: str, gene_ids: Optional[Sequence[str]] = None) -> pd.DataFrame:
+    """Load PredictDB cis-eQTL weights from SQLite (.db) or delimited TSV/CSV."""
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"PredictDB weight file not found: {path}")
+    if p.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+        conn = sqlite3.connect(str(p))
+        try:
+            q = "SELECT gene, rsid AS SNP, eff_allele AS A1, ref_allele AS A2, weight AS WEIGHT FROM weights"
+            df = pd.read_sql_query(q, conn)
+        finally:
+            conn.close()
+    else:
+        df = pd.read_csv(p, sep="," if p.suffix.lower() == ".csv" else "\t")
+        cmap = {c.strip().lower(): c for c in df.columns}
+        df = pd.DataFrame({
+            "gene": df[cmap.get("gene", cmap.get("gene_id", list(df.columns)[0]))].astype(str),
+            "SNP": df[cmap.get("rsid", cmap.get("snp", "SNP"))].astype(str),
+            "A1": _clean_allele(df[cmap.get("eff_allele", cmap.get("a1", "A1"))]),
+            "A2": _clean_allele(df[cmap.get("ref_allele", cmap.get("a2", "A2"))]),
+            "WEIGHT": pd.to_numeric(df[cmap.get("weight", cmap.get("beta", "WEIGHT"))], errors="coerce"),
+        })
+    df["A1"] = _clean_allele(df["A1"])
+    df["A2"] = _clean_allele(df["A2"])
+    if gene_ids is not None:
+        keep = set(gene_ids)
+        df = df[df["gene"].isin(keep)].reset_index(drop=True)
+    return df
+
+
+def load_fusion_weights(path: str, gene_id: str) -> pd.DataFrame:
+    """Load FUSION-style per-gene weight table (SNP, A1, A2, WEIGHT/TOP1/BLUP/ENET)."""
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"FUSION weight file not found: {path}")
+    df = pd.read_csv(p, sep="," if p.suffix.lower() == ".csv" else "\t")
+    cmap = {c.strip().upper(): c for c in df.columns}
+    w_col = next((cmap[k] for k in ("WEIGHT", "ENET", "LASSO", "BLUP", "BSLMM", "TOP1") if k in cmap), None)
+    if w_col is None:
+        raise ValueError(f"No recognized FUSION weight column in {list(df.columns)}")
+    return pd.DataFrame({
+        "gene": gene_id,
+        "SNP": df[cmap["SNP"]].astype(str).str.strip(),
+        "A1": _clean_allele(df[cmap["A1"]]),
+        "A2": _clean_allele(df[cmap["A2"]]),
+        "WEIGHT": pd.to_numeric(df[w_col], errors="coerce"),
+    })
+
+
+def load_ld_matrix(
+    path: str,
+    npz_key: Optional[str] = None,
+    snp_manifest_df: Optional[pd.DataFrame] = None,
+    ref_df: Optional[pd.DataFrame] = None,
+    return_diagnostics: bool = False,
+) -> Any:
+    """Load and strictly validate a symmetric correlation LD matrix.
+
+    Fixes (I8):
+      - Validates square symmetry, unit diagonal (tol=1e-2), and entries in [-1, 1].
+      - Computes minimum eigenvalue lambda_min (PSD audit).
+      - When both snp_manifest_df and ref_df are provided, reorders and sign-flips
+        LD rows/columns to match ref_df SNP order and allele coding.
+    """
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"LD matrix file not found: {path}")
+    suf = p.suffix.lower()
+    if suf == ".npy":
+        R = np.load(p)
+    elif suf == ".npz":
+        z = np.load(p)
+        key = npz_key if npz_key is not None else z.files[0]
+        R = z[key]
+    else:
+        R = np.loadtxt(p, delimiter="," if suf == ".csv" else None)
+
+    R = np.asarray(R, dtype=float)
+    if R.ndim != 2 or R.shape[0] != R.shape[1]:
+        raise ValueError(f"LD matrix must be square 2D; got shape {R.shape}")
+    if not np.all(np.isfinite(R)):
+        raise ValueError("LD matrix contains NaN or Inf values.")
+    if np.max(np.abs(R - R.T)) > 1e-2:
+        raise ValueError("LD matrix is not symmetric within tolerance 1e-2.")
+    R = 0.5 * (R + R.T)
+    if np.max(np.abs(np.diag(R) - 1.0)) > 1e-2:
+        raise ValueError("LD matrix diagonal deviates from 1.0 by more than 1e-2.")
+    if np.min(R) < -1.01 or np.max(R) > 1.01:
+        raise ValueError("LD matrix entries lie outside [-1, 1].")
+    R = np.clip(R, -1.0, 1.0)
+    np.fill_diagonal(R, 1.0)
+
+    if snp_manifest_df is not None and ref_df is not None:
+        if len(snp_manifest_df) != R.shape[0]:
+            raise ValueError("snp_manifest_df length does not match LD matrix dimension.")
+        man = snp_manifest_df.copy()
+        man["_idx"] = np.arange(len(man), dtype=int)
+        # Harmonize dummy +1 values to get alignment indices and sign flips
+        man["UNIT_TMP"] = 1.0
+        aligned, _ = harmonize_alleles(ref_df, man, value_col="UNIT_TMP")
+        idx_map = dict(zip(man["SNP"].astype(str).str.strip(), man["_idx"]))
+        keep_idx: List[int] = []
+        signs: List[float] = []
+        for snp_id, val in zip(ref_df["SNP"].astype(str).str.strip(), aligned):
+            if is_missing(val) or snp_id not in idx_map:
+                raise ValueError(f"LD manifest missing or incompatible with reference SNP {snp_id}")
+            keep_idx.append(idx_map[snp_id])
+            signs.append(float(val))
+        idx_arr = np.asarray(keep_idx, dtype=int)
+        s_arr = np.asarray(signs, dtype=float)
+        R = R[np.ix_(idx_arr, idx_arr)] * np.outer(s_arr, s_arr)
+
+    lam_min = float(np.min(np.linalg.eigvalsh(R)))
+    if return_diagnostics:
+        return R, {"lambda_min": lam_min, "is_psd": bool(lam_min >= -1e-6), "dim": int(R.shape[0])}
+    return R
+
+
+def load_s2o_priors(path: str, snp_ids: Sequence[str], score_col: str = "S2O_SCORE") -> SentinelArray:
+    """Load sequence-to-omics (S2O) functional priors; rejects duplicate SNP rows."""
+    p = Path(path)
+    df = pd.read_csv(p, sep="," if p.suffix.lower() == ".csv" else "\t")
+    if "SNP" not in df.columns or score_col not in df.columns:
+        raise ValueError(f"S2O file must contain SNP and {score_col}")
+    if df["SNP"].duplicated().any():
+        raise ValueError("Duplicate SNP IDs found in S2O prior file.")
+    lut = dict(zip(df["SNP"].astype(str).str.strip(), pd.to_numeric(df[score_col], errors="coerce")))
+    items: List[Any] = []
+    for s in snp_ids:
+        v = lut.get(str(s).strip(), np.nan)
+        if pd.isna(v) or not np.isfinite(float(v)):
+            items.append(MissingSentinel(MissingReason.MISSING_INSTRUMENT, f"{s}: no S2O prior"))
+        else:
+            items.append(float(v))
+    return SentinelArray(items)
+
+
+def check_sample_complexity(n_ref: Optional[int], p_snps: int, min_ratio: float = 0.5, min_n: int = 100) -> Dict[str, Any]:
+    """Reference panel sample-size floor check (Family 140)."""
+    if n_ref is None or int(n_ref) <= 0:
+        return {
+            "passed": False,
+            "reason": MissingReason.UNDERPOWERED_REFERENCE.value,
+            "detail": "n_ref missing or non-positive",
+        }
+    n_int = int(n_ref)
+    ratio = float(n_int) / max(int(p_snps), 1)
+    ok = (n_int >= min_n) and (ratio >= min_ratio)
+    return {
+        "passed": ok,
+        "n_ref": n_int,
+        "p_snps": int(p_snps),
+        "n_over_p": round(ratio, 4),
+        "reason": None if ok else MissingReason.UNDERPOWERED_REFERENCE.value,
+    }
+
+
+def check_deletion_trace_overlap(aligned: SentinelArray, min_coverage: float = 0.50) -> Dict[str, Any]:
+    """Missingness/deletion-trace overlap check (Family 122)."""
+    cov = float(aligned.coverage)
+    ok = cov >= min_coverage
+    return {
+        "passed": ok,
+        "coverage": round(cov, 4),
+        "min_coverage": float(min_coverage),
+        "reason": None if ok else MissingReason.DELETION_TRACE_FAILURE.value,
+    }
+
+# Cross-package British spelling alias aligned with enter-core and cgr-enter
+harmonise_alleles = harmonize_alleles
