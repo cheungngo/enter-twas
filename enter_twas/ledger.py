@@ -169,7 +169,7 @@ class DualLedgerExporter:
     def _compute_record_digest(fields: Dict[str, Any]) -> str:
         """G4: Full SHA-256 digest over all canonical inputs of a LedgerRecord."""
         payload = json.dumps(_normalize_json_val(fields), sort_keys=True, separators=(",", ":"), allow_nan=False)
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def classify_record(
         self,
@@ -396,7 +396,7 @@ class DualLedgerExporter:
         records: Sequence[LedgerRecord],
         output_dir: str | Path,
         study_name: str = "Enter-TWAS",
-        package_version: str = "1.1.0",
+        package_version: str = "1.4.0",
         deviations: Sequence[str] = (),
         run_log: Sequence[str] = (),
         stage_manifest: Optional[Dict[str, Any]] = None,

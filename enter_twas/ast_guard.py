@@ -30,7 +30,7 @@ def scan_file_for_silent_coercions(path: Path) -> List[Dict[str, object]]:
             if func_name == "nan_to_num":
                 violations.append({
                     "file": path.name,
-                    "line": getattr(node, "lineno", 0),
+                    "line": (node.lineno if hasattr(node, "lineno") else -1),
                     "rule": "NO_NAN_TO_NUM",
                     "detail": "np.nan_to_num silently coerces NaN to 0.0; use MissingSentinel.",
                 })
@@ -39,7 +39,7 @@ def scan_file_for_silent_coercions(path: Path) -> List[Dict[str, object]]:
                 if node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value in (0, 0.0):
                     violations.append({
                         "file": path.name,
-                        "line": getattr(node, "lineno", 0),
+                        "line": (node.lineno if hasattr(node, "lineno") else -1),
                         "rule": "NO_FILLNA_ZERO",
                         "detail": "fillna(0) silently coerces missing values to 0.0.",
                     })
@@ -53,18 +53,38 @@ def scan_file_for_silent_coercions(path: Path) -> List[Dict[str, object]]:
                 if fn == "is_missing" and isinstance(node.body, ast.Constant) and node.body.value in (0, 0.0):
                     violations.append({
                         "file": path.name,
-                        "line": getattr(node, "lineno", 0),
+                        "line": (node.lineno if hasattr(node, "lineno") else -1),
                         "rule": "NO_MISSING_TO_ZERO_TERNARY",
                         "detail": "Ternary `0.0 if is_missing(...)` coerces MissingSentinel to 0.0.",
                     })
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            for val in node.values[1:]:
+                if (
+                    isinstance(val, ast.Constant)
+                    and isinstance(val.value, (int, float))
+                    and not isinstance(val.value, bool)
+                    and val.value == 0
+                ):
+                    violations.append(
+                        {
+                            "file": str(path),
+                            "line": (node.lineno if hasattr(node, "lineno") else -1),
+                            "rule": "OR_ZERO_FALLBACK",
+                            "detail": "Forbidden `x or 0` silent zero fallback.",
+                        }
+                    )
     return violations
 
 
 def audit_package_ast(package_dir: Path) -> List[Dict[str, object]]:
-    """Scan all library modules in `enter_twas/` and return any violations."""
+    """Scan a single Python file or recursively scan a directory for silent coercions."""
     violations: List[Dict[str, object]] = []
-    package_dir = Path(package_dir)
-    for py_file in sorted(package_dir.glob("*.py")):
+    target = Path(package_dir)
+    if target.is_file():
+        if target.suffix == ".py" and target.name != "ast_guard.py":
+            violations.extend(scan_file_for_silent_coercions(target))
+        return violations
+    for py_file in sorted(target.rglob("*.py")):
         if py_file.name == "ast_guard.py":
             continue
         violations.extend(scan_file_for_silent_coercions(py_file))

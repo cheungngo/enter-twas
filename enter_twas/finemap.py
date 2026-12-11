@@ -12,6 +12,8 @@ Upgrades for v1.1.0:
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -222,7 +224,12 @@ class TowerCutJointSuSiE:
 
         var_scale = 1.0 + max(ld_inflation_factor, 0.0)
         effect_scales = np.ones(L, dtype=float)
-        log_pi_null = 0.0
+        # Properly normalized single-effect prior: sum(pi_feat) + pi_null = 1
+        null_weight = 0.5
+        feat_w = np.exp(log_prior_weights - float(np.max(log_prior_weights)))
+        feat_w = feat_w / max(float(np.sum(feat_w)), 1e-300)
+        log_prior_weights = np.log(np.maximum((1.0 - null_weight) * feat_w, 1e-300))
+        log_pi_null = math.log(null_weight)
 
         converged = False
         n_iter = 0
@@ -352,6 +359,9 @@ class TowerCutJointSuSiE:
         e_min = float(np.min(np.linalg.eigvalsh(R_joint)))
         if e_min < 1e-3:
             R_joint = R_joint + (abs(e_min) + 1e-3) * np.eye(R_joint.shape[0])
+            d_inv = 1.0 / np.sqrt(np.maximum(np.diag(R_joint), 1e-12))
+            R_joint = (R_joint * d_inv[:, None]) * d_inv[None, :]
+            np.fill_diagonal(R_joint, 1.0)
 
         z_joint = np.concatenate([z_genes_fm, z_gwas])
         prior_vars = np.concatenate([

@@ -145,8 +145,11 @@ def signed_log_bm_concordance(
             "cosine_similarity": na_s,
         }
     ua, ub = a / na, b / nb
-    prod_sign = np.sign(ua) * np.sign(ub)
-    signed_overlap = float(np.sum(prod_sign * np.sqrt(np.abs(ua) * np.abs(ub))))
+    # L1-normalize |a|, |b| so sum(sqrt(p_i * q_i)) is a true Bhattacharyya coefficient in [-1, 1]
+    pa = np.abs(a) / float(np.sum(np.abs(a)))
+    pb = np.abs(b) / float(np.sum(np.abs(b)))
+    prod_sign = np.sign(a) * np.sign(b)
+    signed_overlap = float(np.sum(prod_sign * np.sqrt(pa * pb)))
     signed_overlap = float(np.clip(signed_overlap, -1.0, 1.0))
     # Contraction = 0 for identical, 1 for orthogonal or opposite
     contraction = float(np.clip(1.0 - max(0.0, signed_overlap), 0.0, 1.0))

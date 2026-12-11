@@ -34,6 +34,8 @@ class MissingReason(str, Enum):
     CAPACITY_REFUSAL = "CAPACITY_REFUSAL"
     DEGENERATE_GEOMETRY = "DEGENERATE_GEOMETRY"
     INVALID_INPUT = "INVALID_INPUT"
+    LOW_COVERAGE = "LOW_COVERAGE"
+    CONE_DISCORDANT = "CONE_DISCORDANCE"
 
 
 class MissingSentinel:
@@ -335,7 +337,7 @@ class LDBlockInput:
 class RunConfig:
     """Unified frozen configuration covering all 6 stages and GeneSetEngine (hashed into ledger.json)."""
 
-    package_version: str = "1.1.0"
+    package_version: str = "1.4.0"
     bar_increment: int = BAR_INCREMENT
     # Stage 1: weights
     huber_k: float = 1.345
@@ -365,10 +367,14 @@ class RunConfig:
     require_cs_purity_for_h2: bool = True
     # Pathway engine
     hub_share_threshold: float = 0.50
+    enable_experimental: bool = False
+    require_comparator_ld_for_h2: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
     def config_sha256(self) -> str:
-        payload = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"), allow_nan=False)
+        cfg = self.to_dict()
+        cfg.pop("package_version", None)
+        payload = json.dumps(cfg, sort_keys=True, separators=(",", ":"), allow_nan=False)
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()

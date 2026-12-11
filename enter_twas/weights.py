@@ -63,10 +63,11 @@ def _clip_polygon_to_box(poly: np.ndarray, xmin: float, xmax: float, ymin: float
         return np.asarray(out, dtype=float) if out else np.empty((0, 2), dtype=float)
 
     pts = np.asarray(poly, dtype=float)
-    pts = _clip_edge(pts, lambda p: p[0] >= xmin, lambda a, b: np.array([xmin, a[1] + (b[1] - a[1]) * (xmin - a[0]) / max(b[0] - a[0], 1e-12)]))
-    pts = _clip_edge(pts, lambda p: p[0] <= xmax, lambda a, b: np.array([xmax, a[1] + (b[1] - a[1]) * (xmax - a[0]) / min(b[0] - a[0], -1e-12)]))
-    pts = _clip_edge(pts, lambda p: p[1] >= ymin, lambda a, b: np.array([a[0] + (b[0] - a[0]) * (ymin - a[1]) / max(b[1] - a[1], 1e-12), ymin]))
-    pts = _clip_edge(pts, lambda p: p[1] <= ymax, lambda a, b: np.array([a[0] + (b[0] - a[0]) * (ymax - a[1]) / min(b[1] - a[1], -1e-12), ymax]))
+    # a_in != b_in guarantees b[axis] - a[axis] != 0; divide directly by signed delta
+    pts = _clip_edge(pts, lambda p: p[0] >= xmin, lambda a, b: np.array([xmin, a[1] + (b[1] - a[1]) * (xmin - a[0]) / (b[0] - a[0])]))
+    pts = _clip_edge(pts, lambda p: p[0] <= xmax, lambda a, b: np.array([xmax, a[1] + (b[1] - a[1]) * (xmax - a[0]) / (b[0] - a[0])]))
+    pts = _clip_edge(pts, lambda p: p[1] >= ymin, lambda a, b: np.array([a[0] + (b[0] - a[0]) * (ymin - a[1]) / (b[1] - a[1]), ymin]))
+    pts = _clip_edge(pts, lambda p: p[1] <= ymax, lambda a, b: np.array([a[0] + (b[0] - a[0]) * (ymax - a[1]) / (b[1] - a[1]), ymax]))
     return pts
 
 
@@ -686,8 +687,8 @@ def score_l1000_reversal(
         from ._compat import compute_l1000_adr003
 
         if isinstance(disease_z, dict) and isinstance(drug_z, dict):
-            d_map = {str(k): float(v) for k, v in disease_z.items() if np.isfinite(float(v)) and abs(float(v)) > 1e-12}
-            p_map = {str(k): float(v) for k, v in drug_z.items() if np.isfinite(float(v))}
+            d_map = {str(k): float(v) for k, v in disease_z.items() if not is_missing(v) and np.isfinite(float(v)) and abs(float(v)) > 1e-12}
+            p_map = {str(k): float(v) for k, v in drug_z.items() if not is_missing(v) and np.isfinite(float(v))}
         else:
             d_arr = np.asarray(list(disease_z), dtype=float)
             p_arr = np.asarray(list(drug_z), dtype=float)

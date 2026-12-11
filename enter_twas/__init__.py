@@ -1,4 +1,4 @@
-"""Enter-TWAS v1.3.0: Auditable, Zero-Imputation Multi-Omic TWAS Framework.
+"""Enter-TWAS v1.4.0: Auditable, Zero-Imputation Multi-Omic TWAS Framework.
 
 Runs cleanly standalone (zero unhosted PyPI dependencies) and automatically wires onto
 `enter-core>=0.2.0` when installed. Experimental diagnostics (BHV CAT(0) curvature,
@@ -73,7 +73,7 @@ from .weights import (
     score_l1000_reversal,
 )
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 ENTER_CORE_COMPAT = {
     "version": __version__,

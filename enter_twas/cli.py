@@ -67,9 +67,9 @@ def run_demo(out_dir: str, seed: int = 2026) -> int:
         gene_h3_clinical={
             "G_CAUSAL": [H3ClinicalEvidence("G_CAUSAL", "LINCS", "DemoCompound", "Orthogonal H3 preclinical note")]
         },
-        gene_sets={"DEMO_PATHWAY": ["G_CAUSAL", "G_BYSTANDER", "G_NULL_A", "G_NULL_B"]},
+        gene_sets={"DEMO_PATHWAY": ["G_CAUSAL", "G_BYSTANDER"]},
         output_dir=out_dir,
-        study_name="Enter-TWAS-v1.1.0-Demo",
+        study_name="Enter-TWAS-v1.4.0-Demo",
     )
     print(f"[enter-twas v{__version__} demo] Audited {len(out.ledger_records)} genes -> {out_dir}")
     for k, v in out.exported_files.items():
@@ -179,8 +179,14 @@ def run_verify_ledger(ledger_dir: str) -> int:
         print("[verify-ledger] FAILED: config_sha256 mismatch between manifest and ledger.json.")
         return 1
 
+    files_dict = manifest.get("files", {})
+    required_outputs = ("ledger.json", "ledger_genes.csv", "DEVIATIONS.md", "MASTER_summary.txt")
+    for req in required_outputs:
+        if req not in files_dict:
+            print(f"[verify-ledger] FAILED: required output {req} missing from cache_manifest.json.")
+            return 1
     n_verified = 0
-    for fname, info in manifest.get("files", {}).items():
+    for fname, info in files_dict.items():
         status = info.get("status", "PINNED_MATCH")
         if status == "PENDING_EXTERNAL":
             continue
@@ -219,11 +225,16 @@ def run_lint_ast(target: str) -> int:
         return 0
 
     report = audit_package_ast(Path(target))
-    non_empty = {k: v for k, v in report.items() if v} if isinstance(report, dict) else report
-    if non_empty:
-        for fpath, items in non_empty.items():
-            for item in items:
-                print(f"{fpath}: {item}")
+    if isinstance(report, dict):
+        non_empty = {k: v for k, v in report.items() if v}
+        if non_empty:
+            for fpath, items in non_empty.items():
+                for item in items:
+                    print(f"{fpath}: {item}")
+            return 1
+    elif report:
+        for item in report:
+            print(f"{item}")
         return 1
     print(f"[lint-ast] clean (0 violations, standalone backend) -> {target}")
     return 0

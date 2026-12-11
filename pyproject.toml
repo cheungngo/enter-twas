@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "enter-twas"
-version = "1.3.0"
+version = "1.4.0"
 description = "Auditable, zero-imputation multi-omic TWAS framework with Huber-Voronoi weights, operator-norm LD audit, BH-screened group-prior EB SuSiE-RSS, and deterministic dual-ledger governance (standalone + enter-core>=0.2.0 compatible)."
 readme = "README.md"
 license = "MIT"

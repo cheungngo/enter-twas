@@ -273,7 +273,7 @@ class TestEnterTWASv110(unittest.TestCase):
         cas = BackwardIntertwinerCascade()
         res = cas.pull_backward("G1", effects, trait_z=5.0, primary_cone=cone)
         self.assertFalse(res.primary_cone_discordance)
-        self.assertAlmostEqual(float(res.min_attainable_p), 0.125, places=6)
+        self.assertAlmostEqual(float(res.min_attainable_p), 0.25, places=6)
         self.assertGreater(float(res.signed_layer_concordance), 0.9)
 
     # 17. S5: audit_and_pool_effects forbids cross-gene/cross-modality pooling and omits Q across cones

@@ -103,7 +103,15 @@ def _reml_tau_sq(betas: np.ndarray, vi: np.ndarray) -> float:
 
     upper = max(float(np.var(betas)) * 10.0, float(np.max(vi)) * 10.0, 1.0)
     res = minimize_scalar(_neg_reml_ll, bounds=(0.0, upper), method="bounded")
-    return float(max(res.x, 0.0)) if res.success else 0.0
+    if res.success:
+        return float(max(res.x, 0.0))
+    # Fallback to DerSimonian-Laird moment estimator if bounded optimizer fails to converge
+    w0 = 1.0 / np.maximum(vi, 1e-12)
+    sw0 = float(np.sum(w0))
+    mu0 = float(np.sum(w0 * betas) / sw0)
+    q_stat = float(np.sum(w0 * ((betas - mu0) ** 2)))
+    c_denom = sw0 - float(np.sum(w0 ** 2)) / sw0
+    return float(max(0.0, (q_stat - (k - 1)) / max(c_denom, 1e-12)))
 
 
 def _check_allele_alignment(e1: TypedEffect, e2: TypedEffect) -> Optional[float]:
@@ -342,19 +350,21 @@ class BackwardIntertwinerCascade:
                     continue
                 align_sign = al
             mod = eff.cone.modality.strip().lower()
-            exp_s = sign_map.get(mod, +1)
+            exp_s = sign_map[mod] if mod in sign_map else 0
             retained.append(k)
             retained_z.append((k, float(z_e) * align_sign, exp_s))
 
         # Inverse-SE / precision weights across retained layers
         layer_w: Dict[str, float] = {}
         if retained_z:
-            raw_w = []
-            for k, _, _ in retained_z:
-                se_v = layer_effects[k].se
-                raw_w.append(1.0 / max(float(se_v) ** 2, 1e-6) if not is_missing(se_v) else 1.0)
-            w_arr = np.asarray(raw_w, dtype=float)
-            w_arr = w_arr / max(float(np.sum(w_arr)), 1e-12)
+            all_have_se = all(not is_missing(layer_effects[k].se) for k, _, _ in retained_z)
+            if all_have_se:
+                raw_w = [1.0 / max(float(layer_effects[k].se) ** 2, 1e-6) for k, _, _ in retained_z]
+                w_arr = np.asarray(raw_w, dtype=float)
+                w_arr = w_arr / max(float(np.sum(w_arr)), 1e-12)
+            else:
+                # Equal weighting when any retained layer lacks SE (no silent SE=1.0 imputation)
+                w_arr = np.full(len(retained_z), 1.0 / len(retained_z), dtype=float)
             for (k, _, _), wi in zip(retained_z, w_arr):
                 layer_w[k] = float(wi)
 
@@ -374,7 +384,8 @@ class BackwardIntertwinerCascade:
             w_vec = np.array([layer_w[k] for k, _, _ in retained_z], dtype=float)
             obs_score = float(np.dot(w_vec, bio_z) * np.sign(trait_z)) if abs(trait_z) > 1e-12 else float(np.dot(w_vec, bio_z))
             c_score = obs_score
-            min_p = float(1.0 / (2 ** k_ret))
+            # Two-sided sign-flip test: both +signs and -signs attain |obs_score|, so min p = 2 / 2^k = 1 / 2^(k-1)
+            min_p = float(min(1.0, 2.0 / (2 ** k_ret)))
 
             if k_ret <= 10:
                 # Exact enumeration over all 2^k sign flips

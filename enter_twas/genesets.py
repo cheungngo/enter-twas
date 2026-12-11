@@ -11,7 +11,7 @@ Upgrades for v1.1.0 (S6):
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -82,6 +82,7 @@ class GeneSetRecord:
     z_leave_top_hub_out: MaybeFloat
     ld_aware_gls: bool
     rubric: DocumentaryRubric
+    q_competitive: MaybeFloat = field(default_factory=lambda: MissingSentinel(MissingReason.NOT_EVALUATED, "BH not yet applied"))
 
 
 class GeneSetEngine:
@@ -149,13 +150,21 @@ class GeneSetEngine:
             bg_z = np.array([zv for g, zv in valid_universe.items() if g not in obs_set], dtype=float)
             z_arr = np.asarray(obs_z, dtype=float)
             y_set = _magma_probit_score(z_arr)
-            y_bg = _magma_probit_score(bg_z) if bg_z.size >= 2 else np.array([0.79788456, 0.79788456], dtype=float)
-
-            omega = None
-            if gene_corr and set_id in gene_corr and gene_corr[set_id].shape == (n_obs, n_obs):
-                omega = np.asarray(gene_corr[set_id], dtype=float)
-
-            z_comp, p_comp = _gls_competitive_z(y_set, y_bg, omega_set=omega)
+            if bg_z.size < 2:
+                z_comp: MaybeFloat = MissingSentinel(
+                    MissingReason.NOT_EVALUATED,
+                    f"insufficient non-set background genes ({bg_z.size} < 2)",
+                )
+                p_comp: MaybeFloat = MissingSentinel(
+                    MissingReason.NOT_EVALUATED,
+                    f"insufficient non-set background genes ({bg_z.size} < 2)",
+                )
+            else:
+                y_bg = _magma_probit_score(bg_z)
+                omega = None
+                if gene_corr and set_id in gene_corr and gene_corr[set_id].shape == (n_obs, n_obs):
+                    omega = np.asarray(gene_corr[set_id], dtype=float)
+                z_comp, p_comp = _gls_competitive_z(y_set, y_bg, omega_set=omega)
             p_genes = np.maximum(2.0 * norm.sf(np.abs(z_arr)), 1e-300)
             p_ac = cauchy_acat(p_genes)
 
@@ -201,4 +210,20 @@ class GeneSetEngine:
                     rubric=rubric,
                 )
             )
+        # Benjamini-Hochberg FDR across evaluated competitive p-values
+        eval_idx = [i for i, r in enumerate(records) if not is_missing(r.p_competitive)]
+        m_eval = len(eval_idx)
+        if m_eval > 0:
+            p_vec = np.array([float(records[i].p_competitive) for i in eval_idx], dtype=float)
+            order = np.argsort(p_vec)
+            q_sorted = np.empty(m_eval, dtype=float)
+            running = 1.0
+            for rank_rev in range(m_eval - 1, -1, -1):
+                val = float(p_vec[order[rank_rev]]) * m_eval / (rank_rev + 1)
+                running = min(running, val)
+                q_sorted[rank_rev] = min(max(running, 0.0), 1.0)
+            q_vec = np.empty(m_eval, dtype=float)
+            q_vec[order] = q_sorted
+            for pos, rec_i in enumerate(eval_idx):
+                records[rec_i].q_competitive = float(q_vec[pos])
         return records

@@ -9,7 +9,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from .cascade import BackwardIntertwinerCascade, CascadeResult
-from .cat0 import CAT0AncestryCurvature, CrossAncestryResult
+from .cat0 import CrossAncestryResult
+from .experimental import CAT0AncestryCurvature
 from .finemap import BlockFineMapResult, TowerCutJointSuSiE
 from .genesets import GeneSetEngine, GeneSetRecord
 from .io import (
@@ -86,7 +87,11 @@ class EnterTWASPipeline:
             cs_min_purity=self.run_config.cs_purity_threshold,
             ld_monitor=self.ld_monitor,
         )
-        self.ancestry_engine = ancestry_engine or CAT0AncestryCurvature()
+        self.ancestry_engine = (
+            ancestry_engine
+            if ancestry_engine is not None
+            else (CAT0AncestryCurvature() if self.run_config.enable_experimental else None)
+        )
         self.geneset_engine = geneset_engine or GeneSetEngine(
             hub_share_thresh=self.run_config.hub_share_threshold
         )
@@ -221,7 +226,8 @@ class EnterTWASPipeline:
                         trait_z=float(tz),  # type: ignore[arg-type]
                         primary_cone=g_cone,
                     )
-                    cascade_results[gene_id] = c_res
+                    cas_key = gene_id if gene_id not in cascade_results else f"{blk.block_id}::{gene_id}"
+                    cascade_results[cas_key] = c_res
                     prim_disc = c_res.primary_cone_discordance
                     if c_res.quarantined_layers:
                         run_log.append(

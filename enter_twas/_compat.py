@@ -1,4 +1,4 @@
-"""Dual-backend compatibility adapter for enter-twas v1.3.0.
+"""Dual-backend compatibility adapter for enter-twas v1.4.0.
 
 When `enter-core>=0.2.0` is installed, all shared primitives delegate directly to `enter_core`.
 When `enter-twas` is installed standalone (e.g., on clean CI runners before `enter-core` is
@@ -8,6 +8,7 @@ published to PyPI), exact numerically equivalent fallbacks are used with zero si
 from __future__ import annotations
 
 import math
+import re
 import warnings
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
@@ -15,12 +16,20 @@ from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 import numpy as np
 from scipy.stats import norm
 
+def _parse_pep440_major_minor(ver: str) -> Tuple[int, int]:
+    m = re.match(r"^\s*(\d+)\.(\d+)", str(ver))
+    if not m:
+        raise RuntimeError(f"Unparseable enter_core version string: {ver!r}")
+    return int(m.group(1)), int(m.group(2))
+
+
 try:
     import enter_core as _enter_core
 
-    _parts = tuple(int(p) for p in str(_enter_core.__version__).split(".")[:2])
-    if _parts < (0, 2):
-        raise RuntimeError(f"enter-twas 1.3.0 requires enter-core>=0.2.0, got {_enter_core.__version__}")
+    if hasattr(_enter_core, "__distribution__") and _enter_core.__distribution__ != "enter-core":
+        raise RuntimeError(f"Unexpected enter_core distribution: {_enter_core.__distribution__!r}")
+    if _parse_pep440_major_minor(str(_enter_core.__version__)) < (0, 2):
+        raise RuntimeError(f"enter-twas 1.4.0 requires enter-core>=0.2.0, got {_enter_core.__version__}")
     if _enter_core.BAR_INCREMENT != 0:
         raise RuntimeError("Structural lock violation: enter_core.BAR_INCREMENT != 0")
     ENTER_CORE_WIRED: bool = True
@@ -196,6 +205,8 @@ else:
         higher_is_better: bool = True,
     ) -> _StandaloneResult:
         arr = np.asarray(scores, dtype=float)
+        if top_k < 1 or top_k >= arr.size:
+            raise ValueError(f"top_k must satisfy 1 <= top_k < len(scores), got top_k={top_k}, n={arr.size}.")
         ordered = np.sort(arr)[::-1] if higher_is_better else np.sort(arr)
         s_k = float(ordered[top_k - 1])
         s_k1 = float(ordered[top_k])
@@ -294,40 +305,31 @@ else:
         confidence_delta: float = 1e-3,
         two_sided: bool = False,
     ) -> _StandaloneResult:
-        n_checks = max(1, math.ceil(max_draws / batch_size))
-        per_delta = confidence_delta / n_checks
+        """Exact Besag-Clifford (1991) sequential Monte Carlo stopping with KL-Chernoff diagnostic."""
         obs_cmp = abs(stat_observed) if two_sided else stat_observed
         n_draws = 0
         n_exc = 0
         stopped = False
         reason = "MAX_DRAWS_REACHED"
-        kl_b = 1.0
         while n_draws < max_draws:
-            step = min(batch_size, max_draws - n_draws)
-            for _ in range(step):
-                v = float(draw_null_stat(rng))
-                if math.isfinite(v):
-                    if (abs(v) if two_sided else v) >= obs_cmp:
-                        n_exc += 1
-                    n_draws += 1
-            if n_draws < min_draws:
+            v = float(draw_null_stat(rng))
+            if not math.isfinite(v):
                 continue
-            rate = n_exc / n_draws
-            if rate > alpha:
-                kl_b = math.exp(-n_draws * _kl_bern(rate, alpha))
-                if (n_exc >= futility_hits and kl_b <= per_delta) or n_exc >= max(futility_hits, int(math.ceil(3.0 * alpha * n_draws))):
+            n_draws += 1
+            if (abs(v) if two_sided else v) >= obs_cmp:
+                n_exc += 1
+                if n_exc == futility_hits:
                     stopped = True
-                    reason = "FUTILITY_KL_LOWER"
+                    reason = "BESAG_CLIFFORD_FUTILITY"
                     break
-            elif rate < alpha:
-                kl_b = math.exp(-n_draws * _kl_bern(1.0 - rate, 1.0 - alpha))
-                if kl_b <= per_delta:
-                    stopped = True
-                    reason = "SIGNIFICANCE_KL_UPPER"
-                    break
-        p_est = min(1.0, (n_exc + 1.0) / (n_draws + 1.0))
+        if stopped:
+            p_est = min(1.0, max(1e-300, n_exc / max(1, n_draws)))
+        else:
+            p_est = min(1.0, max(1e-300, (n_exc + 1.0) / (n_draws + 1.0)))
+        rate = n_exc / max(1, n_draws)
+        kl_b = math.exp(-n_draws * _kl_bern(rate, alpha)) if (n_draws > 0 and rate > alpha) else 1.0
         return _StandaloneResult(
-            value=_SeqOut(_StandalonePValue(math.log(p_est)), n_exc, n_draws, max_draws, stopped, reason, kl_b, max_draws / max(1, n_draws))
+            value=_SeqOut(_StandalonePValue(math.log(p_est)), n_exc, n_draws, max_draws, stopped, reason, float(kl_b), max_draws / max(1, n_draws))
         )
 
     def glassy_ld_jamming_diagnostic(ld_matrix: np.ndarray) -> _StandaloneResult:  # type: ignore[misc]
