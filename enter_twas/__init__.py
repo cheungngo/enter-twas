@@ -1,4 +1,4 @@
-"""Enter-TWAS v1.4.0: Auditable, Zero-Imputation Multi-Omic TWAS Framework.
+"""Enter-TWAS v1.5.0: Auditable, Zero-Imputation Multi-Omic TWAS Framework.
 
 Runs cleanly standalone (zero unhosted PyPI dependencies) and automatically wires onto
 `enter-core>=0.2.0` when installed. Experimental diagnostics (BHV CAT(0) curvature,
@@ -22,7 +22,8 @@ from ._compat import (
 from .ast_guard import audit_package_ast, scan_file_for_silent_coercions
 from .cascade import BackwardIntertwinerCascade, CascadeResult, PooledConeResult
 from .cat0 import CrossAncestryResult, deattenuated_corr
-from .finemap import BlockFineMapResult, CredibleSet, TowerCutJointSuSiE
+from .finemap import BlockFineMapResult, CredibleSet, TowerCutJointSuSiE, fit_low_rank_susie_rss
+from .smr_coloc import SMRColocResult, classify_smr_coloc_tier, compute_coloc_abf, compute_smr_heidi_sparse
 from .genesets import GeneSetEngine, GeneSetRecord
 from .io import (
     check_deletion_trace_overlap,
@@ -73,7 +74,7 @@ from .weights import (
     score_l1000_reversal,
 )
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 ENTER_CORE_COMPAT = {
     "version": __version__,
@@ -126,6 +127,11 @@ __all__ = [
     "BlockFineMapResult",
     "CredibleSet",
     "TowerCutJointSuSiE",
+    "fit_low_rank_susie_rss",
+    "SMRColocResult",
+    "compute_coloc_abf",
+    "compute_smr_heidi_sparse",
+    "classify_smr_coloc_tier",
     "CrossAncestryResult",
     "deattenuated_corr",
     "GeneSetEngine",

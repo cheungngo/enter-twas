@@ -127,7 +127,7 @@ class DualLedgerExporter:
         min_pph4: float = 0.80,
         max_ld_eps_g: float = 0.25,
         require_coloc_for_h2: bool = False,
-        require_cs_purity_for_h2: bool = False,
+        require_cs_purity_for_h2: bool = True,
         require_comparator_ld_for_h2: bool = False,
         min_cv_r2: float = 0.01,
         max_cv_p: float = 0.05,
@@ -192,6 +192,7 @@ class DualLedgerExporter:
         cv_p: MaybeFloat = MissingSentinel(MissingReason.NOT_EVALUATED, "no CV p"),
         cone_key: str = "default",
         h3_clinical: Optional[Sequence[H3ClinicalEvidence]] = None,
+        ld_kriging_mismatch: MaybeFloat = MissingSentinel(MissingReason.NOT_EVALUATED, "no kriging mismatch"),
     ) -> LedgerRecord:
         """Apply strict H0 -> H1 -> H2_FINEMAPPED / H2_FINEMAP_COLOC rules with BAR_INCREMENT=0."""
         notes: List[str] = []
@@ -247,6 +248,11 @@ class DualLedgerExporter:
             "ld_eps_g": eps_gate,
             "cs_purity": cs_gate,
             "tap_jamming": tap_gate,
+            "ld_kriging": (
+                "NOT_EVALUATED"
+                if is_missing(ld_kriging_mismatch)
+                else ("PASS" if float(ld_kriging_mismatch) <= 1.5 else "FLAG_INFLATED")
+            ),
         }
 
         if not is_fitted:
@@ -396,7 +402,7 @@ class DualLedgerExporter:
         records: Sequence[LedgerRecord],
         output_dir: str | Path,
         study_name: str = "Enter-TWAS",
-        package_version: str = "1.4.0",
+        package_version: str = "1.5.0",
         deviations: Sequence[str] = (),
         run_log: Sequence[str] = (),
         stage_manifest: Optional[Dict[str, Any]] = None,

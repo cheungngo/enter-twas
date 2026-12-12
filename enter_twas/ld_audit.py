@@ -138,6 +138,7 @@ class LDAuditResult:
     condition_number_post_shrink: float
     use_variance_inflation: bool
     eigvals_ref: np.ndarray
+    kriging_outlier_indices: List[int] = field(default_factory=list)
     rubric: DocumentaryRubric = field(
         default_factory=lambda: DocumentaryRubric(
             claim_scope="Reference LD perturbation & shrinkage audit (Stage 2)",
@@ -161,12 +162,13 @@ class FramePerturbLDMonitor:
         R_ref: np.ndarray,
         eigvals: Optional[np.ndarray] = None,
         eigvecs: Optional[np.ndarray] = None,
+        n_ref: Optional[int] = None,
+        eig_floor: float = 0.05,
     ) -> MaybeFloat:
         """Calibrated null-tail kriging mismatch ratio against true chi^2_1 median (0.4549364).
 
-        D5 fix: Projects z onto the bottom 30% smallest positive eigenvalues of R_ref;
-        under z ~ N(0, R_ref), each normalized projection squared is chi^2_1 with median
-        0.4549364. Returns excess inflation ratio max(0, median(q) / 0.4549364 - 1.0).
+        v1.5.0 upgrade: applies an n_ref-aware Marchenko-Pastur eigenvalue floor (default >= 0.05)
+        so finite-sample near-zero eigenvalues (1e-3) do not amplify 1000G LD noise by 100x-1000x.
         """
         z = np.asarray(z_gwas, dtype=float)
         R = 0.5 * (np.asarray(R_ref, dtype=float) + np.asarray(R_ref, dtype=float).T)
@@ -176,7 +178,17 @@ class FramePerturbLDMonitor:
 
         if eigvals is None or eigvecs is None:
             eigvals, eigvecs = np.linalg.eigh(R)
-        pos = eigvals > 1e-3
+
+        # n_ref-aware Marchenko-Pastur floor when n_ref is provided
+        floor_val = float(eig_floor)
+        if n_ref is not None and int(n_ref) > 0:
+            gamma = float(p) / float(n_ref)
+            mp_edge = (1.0 - float(np.sqrt(min(gamma, 0.99)))) ** 2 if gamma < 1.0 else float(eig_floor)
+            floor_val = max(float(eig_floor), min(0.25, mp_edge))
+
+        pos = eigvals > floor_val
+        if int(np.sum(pos)) < 3:
+            pos = eigvals > 1e-3
         if int(np.sum(pos)) < 3:
             return MissingSentinel(MissingReason.DEGENERATE_GEOMETRY, "fewer than 3 positive LD eigenvalues")
 
@@ -185,8 +197,42 @@ class FramePerturbLDMonitor:
         k_tail = max(2, int(np.ceil(0.30 * len(ev_pos))))
         proj = (U_pos[:, :k_tail].T @ z) ** 2 / ev_pos[:k_tail]
         med_q = float(np.median(proj))
-        # Ratio relative to true chi^2_1 median (1.0 under exact null)
         return float(max(med_q / _CHI2_1_MEDIAN - 1.0, 0.0))
+
+    @staticmethod
+    def detect_kriging_outlier_snps(
+        z_gwas: np.ndarray,
+        R_ref: np.ndarray,
+        reg_lambda: float = 0.10,
+        z_thresh: float = 4.0,
+        eigvals: Optional[np.ndarray] = None,
+        eigvecs: Optional[np.ndarray] = None,
+    ) -> List[int]:
+        """Leave-one-out conditional kriging (DENTIST / susieR::kriging_rss style) SNP outlier detector.
+
+        Uses regularized precision Omega = ((1 - reg_lambda) * R_ref + reg_lambda * I)^{-1}.
+        Conditional mean: z_hat_j = -sum_{k != j} Omega_{jk} z_k / Omega_{jj}, var_j = 1 / Omega_{jj}.
+        Catches localized 1-SNP allele flips missed by median-tail kriging.
+        """
+        z = np.asarray(z_gwas, dtype=float)
+        R = 0.5 * (np.asarray(R_ref, dtype=float) + np.asarray(R_ref, dtype=float).T)
+        p = len(z)
+        if p < 3 or not np.all(np.isfinite(z)):
+            return []
+        lam = float(np.clip(reg_lambda, 1e-3, 0.50))
+        if eigvals is None or eigvecs is None:
+            eigvals, eigvecs = np.linalg.eigh(R)
+        ev_reg = np.maximum((1.0 - lam) * eigvals + lam, 1e-4)
+        # Omega = U diag(1 / ev_reg) U^T
+        inv_ev = 1.0 / ev_reg
+        omega_z = eigvecs @ (inv_ev * (eigvecs.T @ z))
+        omega_diag = np.sum((eigvecs ** 2) * inv_ev[None, :], axis=1)
+        omega_diag = np.maximum(omega_diag, 1e-8)
+        # Note: (Omega @ z)_j = Omega_jj * z_j + sum_{k!=j} Omega_jk z_k = Omega_jj * (z_j - z_hat_j)
+        # Therefore conditional z-residual t_j = (z_j - z_hat_j) / sqrt(1 / Omega_jj) = (Omega @ z)_j / sqrt(Omega_jj)
+        t_cond = omega_z / np.sqrt(omega_diag)
+        outliers = [int(j) for j in range(p) if abs(float(t_cond[j])) > float(z_thresh)]
+        return outliers
 
     def audit_and_shrink_ld(
         self,
@@ -209,9 +255,16 @@ class FramePerturbLDMonitor:
         spectral_edge_flag = bool(lmin < 1e-4 or cond_pre > 1e4)
 
         krig: MaybeFloat = (
-            self.estimate_kriging_mismatch(z_gwas, R0, eigvals=eigvals_ref, eigvecs=eigvecs_ref)
+            self.estimate_kriging_mismatch(
+                z_gwas, R0, eigvals=eigvals_ref, eigvecs=eigvecs_ref, n_ref=n_ref
+            )
             if z_gwas is not None
             else MissingSentinel(MissingReason.NOT_EVALUATED, "no z_gwas provided")
+        )
+        krig_outliers: List[int] = (
+            self.detect_kriging_outlier_snps(z_gwas, R0, eigvals=eigvals_ref, eigvecs=eigvecs_ref)
+            if z_gwas is not None
+            else []
         )
 
         swapped: List[int] = []
@@ -247,10 +300,16 @@ class FramePerturbLDMonitor:
             audit_mode = "Z_KRIGING_ONLY"
             if not is_missing(krig):
                 k_val = float(krig)
-                # Calibrated excess ratio above 1.5 (median > 2.5x chi2_1 median) triggers shrinkage
                 rho = float(min(self.max_shrinkage_rho, max(0.0, (k_val - 0.5) * 0.10)))
-                use_vi = bool(k_val > 1.5)
-                mismatch_type = "KRIGING_INFLATED" if use_vi else "UNCHECKED_NO_COMPARATOR"
+                if krig_outliers:
+                    rho = max(rho, min(self.max_shrinkage_rho, 0.10))
+                use_vi = bool(k_val > 1.5 or len(krig_outliers) > 0)
+                if k_val > 1.5:
+                    mismatch_type = "KRIGING_INFLATED"
+                elif krig_outliers:
+                    mismatch_type = "LOCALIZED_KRIGING_OUTLIER"
+                else:
+                    mismatch_type = "UNCHECKED_NO_COMPARATOR"
             else:
                 rho = 0.0
                 use_vi = False
@@ -278,6 +337,7 @@ class FramePerturbLDMonitor:
             condition_number_post_shrink=cond_post,
             use_variance_inflation=use_vi,
             eigvals_ref=eigvals_ref,
+            kriging_outlier_indices=krig_outliers,
         )
 
     @staticmethod

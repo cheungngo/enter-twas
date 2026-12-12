@@ -85,6 +85,10 @@ class BlockFineMapResult:
     gene_ld_omega: Optional[np.ndarray] = None
     gene_order: List[str] = field(default_factory=list)
     rubric: Optional[DocumentaryRubric] = None
+    ld_kriging_mismatch: MaybeFloat = field(
+        default_factory=lambda: MissingSentinel(MissingReason.NOT_EVALUATED, "not evaluated")
+    )
+    ld_kriging_outliers: List[int] = field(default_factory=list)
 
     @property
     def sigma_inf_sq(self) -> float:
@@ -109,7 +113,7 @@ class TowerCutJointSuSiE:
         prior_var_snp: float = 1.0,
         estimate_prior_variance: bool = True,
         use_group_prior_em: bool = True,
-        cs_coverage: float = 0.90,
+        cs_coverage: float = 0.95,
         cs_min_purity: float = 0.50,
         max_iter: int = 60,
         tol: float = 1e-4,
@@ -131,7 +135,7 @@ class TowerCutJointSuSiE:
     @staticmethod
     def _validate_block(block: LDBlockInput) -> None:
         z = np.asarray(block.z_gwas, dtype=float)
-        R = np.asarray(block.ld_ref, dtype=float)
+        R = block.get_ld_ref()
         W = np.asarray(block.grex_weights, dtype=float)
         if z.ndim != 1 or z.size == 0 or not np.all(np.isfinite(z)):
             raise ValueError(f"Block {block.block_id}: z_gwas must be a non-empty finite 1D array.")
@@ -153,7 +157,8 @@ class TowerCutJointSuSiE:
     def screen_block_level1(self, block: LDBlockInput) -> Tuple[float, float, float, np.ndarray]:
         """Compute valid Level-1 block screen p-value via Cauchy ACAT(p_liji, p_acat) & cache eigvals."""
         self._validate_block(block)
-        R_sym = 0.5 * (block.ld_ref + block.ld_ref.T)
+        R_raw = block.get_ld_ref()
+        R_sym = 0.5 * (R_raw + R_raw.T)
         eigvals = np.linalg.eigvalsh(R_sym)
         m_eff = liji_effective_tests(R_sym, eigvals=eigvals)
         z_abs = np.abs(np.asarray(block.z_gwas, dtype=float))
@@ -174,7 +179,8 @@ class TowerCutJointSuSiE:
         self, block: LDBlockInput, eigvals_ref: np.ndarray
     ) -> Tuple[Dict[str, MaybeFloat], Dict[str, MaybeFloat], Dict[str, MaybeFloat], np.ndarray]:
         """Compute TWAS Z, p-value, per-gene eps_g, and within-block gene-gene LD Omega using UNSHRUNK LD."""
-        R_ref = 0.5 * (np.asarray(block.ld_ref, dtype=float) + np.asarray(block.ld_ref, dtype=float).T)
+        R_raw = block.get_ld_ref()
+        R_ref = 0.5 * (R_raw + R_raw.T)
         e_min = float(eigvals_ref[0])
         R_z = R_ref if e_min > 1e-4 else (R_ref + (abs(e_min) + 1e-4) * np.eye(R_ref.shape[0]))
         z_gwas = np.asarray(block.z_gwas, dtype=float)
@@ -332,7 +338,7 @@ class TowerCutJointSuSiE:
         """Run LD audit and build joint (gene + SNP) Z-vector and correlation matrix."""
         comp_ld = blk.get_comparator_ld()
         ld_audit = self.ld_monitor.audit_and_shrink_ld(
-            blk.ld_ref,
+            blk.get_ld_ref(),
             R_alt=comp_ld,
             z_gwas=(None if comp_ld is not None else blk.z_gwas),
             n_ref=blk.n_ref,
@@ -369,8 +375,13 @@ class TowerCutJointSuSiE:
             np.full(n_snps, self.prior_var_snp, dtype=float),
         ])
         ld_infl = 0.0
-        if ld_audit.use_variance_inflation and not isinstance(ld_audit.epsilon_op, MissingSentinel):
-            ld_infl = float(min(5.0, 0.50 + float(ld_audit.epsilon_op)))
+        if ld_audit.use_variance_inflation:
+            if not isinstance(ld_audit.epsilon_op, MissingSentinel):
+                ld_infl = float(min(5.0, 0.50 + float(ld_audit.epsilon_op)))
+            elif not isinstance(ld_audit.kriging_mismatch, MissingSentinel):
+                ld_infl = float(min(5.0, max(0.50, 0.25 * float(ld_audit.kriging_mismatch))))
+            else:
+                ld_infl = 0.50
         return z_joint, R_joint, prior_vars, valid_mask, ld_infl, ld_audit
 
     def run_genome_wide(self, blocks: Sequence[LDBlockInput]) -> List[BlockFineMapResult]:
@@ -591,6 +602,138 @@ class TowerCutJointSuSiE:
                     gene_ld_omega=omega,
                     gene_order=list(blk.gene_ids),
                     rubric=rubric,
+                    ld_kriging_mismatch=ld_audit.kriging_mismatch,
+                    ld_kriging_outliers=list(ld_audit.kriging_outlier_indices),
                 )
             )
         return results
+
+
+def fit_low_rank_susie_rss(
+    z_gwas: np.ndarray,
+    X_units: np.ndarray,
+    L: int = 5,
+    prior_var: float = 1.0,
+    ld_inflation_factor: float = 0.0,
+    estimate_prior_variance: bool = True,
+    cs_coverage: float = 0.95,
+    cs_min_purity: float = 0.50,
+    max_iter: int = 60,
+    tol: float = 1e-4,
+) -> Dict[str, object]:
+    """O(m * n_ref) low-rank factorized SuSiE-RSS avoiding dense O(m^2)/O(m^3) LD matrices.
+
+    `X_units` has shape (n_ref, m) with unit-norm columns so R = X_units^T X_units.
+    Computes R @ b = X_units^T (X_units @ b) in O(m * n_ref) and evaluates CS purity
+    only on credible-set members (`X_cs^T X_cs`).
+    """
+    z = np.asarray(z_gwas, dtype=float)
+    Xu = np.asarray(X_units, dtype=float)
+    if z.ndim != 1 or Xu.ndim != 2 or Xu.shape[1] != z.size:
+        raise ValueError("fit_low_rank_susie_rss requires 1D z_gwas and (n_ref, m) X_units.")
+    m = z.size
+    if m == 0 or not np.all(np.isfinite(z)):
+        raise ValueError("z_gwas must be non-empty and finite.")
+    L_eff = min(int(L), m)
+    alpha = np.zeros((L_eff, m), dtype=float)
+    mu = np.zeros((L_eff, m), dtype=float)
+    var_scale = 1.0 + max(float(ld_inflation_factor), 0.0)
+    effect_scales = np.ones(L_eff, dtype=float)
+
+    null_weight = 0.5
+    log_prior_w = np.full(m, math.log(max((1.0 - null_weight) / float(m), 1e-300)), dtype=float)
+    log_pi_null = math.log(null_weight)
+
+    converged = False
+    n_iter = 0
+    prev_obj = -float("inf")
+    b_total = np.zeros(m, dtype=float)
+    Xb_total = np.zeros(Xu.shape[0], dtype=float)
+
+    for it in range(1, int(max_iter) + 1):
+        n_iter = it
+        alpha_prev = alpha.copy()
+        sum_lse = 0.0
+        for l in range(L_eff):
+            b_l_old = alpha[l] * mu[l]
+            b_total = b_total - b_l_old
+            Xb_total = Xb_total - (Xu @ b_l_old)
+            z_res = z - (Xu.T @ Xb_total)
+
+            if effect_scales[l] <= 0.0:
+                alpha[l] = 0.0
+                mu[l] = 0.0
+                continue
+
+            v_j = max(float(prior_var) * effect_scales[l], 1e-4)
+            post_var = 1.0 / (1.0 / var_scale + 1.0 / v_j)
+            post_mean = (post_var / var_scale) * z_res
+            lbf = 0.5 * (math.log(post_var / v_j) + (post_mean ** 2) / max(post_var, 1e-12))
+            log_num = lbf + log_prior_w
+            lmax = max(float(np.max(log_num)), log_pi_null)
+            w_feat = np.exp(log_num - lmax)
+            w_null = math.exp(log_pi_null - lmax)
+            denom = float(np.sum(w_feat)) + w_null
+            ser_lse = lmax + math.log(max(denom, 1e-300))
+
+            if estimate_prior_variance and it >= 2 and ser_lse <= 1e-3:
+                effect_scales[l] = 0.0
+                alpha[l] = 0.0
+                mu[l] = 0.0
+                continue
+
+            alpha[l] = w_feat / max(denom, 1e-300)
+            mu[l] = post_mean
+            b_l_new = alpha[l] * mu[l]
+            b_total = b_total + b_l_new
+            Xb_total = Xb_total + (Xu @ b_l_new)
+            sum_lse += ser_lse
+
+            if estimate_prior_variance:
+                em_ratio = float(np.sum(alpha[l] * (post_mean ** 2 + post_var) / max(float(prior_var), 1e-4)))
+                mass = float(np.sum(alpha[l]))
+                if mass > 0.05:
+                    effect_scales[l] = float(np.clip(em_ratio / mass, 0.05, 25.0))
+
+        max_da = float(np.max(np.abs(alpha - alpha_prev)))
+        if it > 1 and (abs(sum_lse - prev_obj) < tol and max_da < tol):
+            converged = True
+            break
+        prev_obj = sum_lse
+
+    pips = np.clip(1.0 - np.prod(1.0 - alpha, axis=0), 0.0, 1.0)
+    # Extract purity-filtered CS using CS-only Xu submatrix
+    credible_sets: List[Dict[str, object]] = []
+    seen = set()
+    for l in range(L_eff):
+        row = alpha[l]
+        if float(np.sum(row)) < cs_coverage:
+            continue
+        order = np.argsort(row)[::-1]
+        cumsum = np.cumsum(row[order])
+        k_cut = min(int(np.searchsorted(cumsum, cs_coverage) + 1), m)
+        members = order[:k_cut]
+        X_sub = Xu[:, members]
+        sub_R = np.abs(X_sub.T @ X_sub)
+        purity = float(np.min(sub_R)) if sub_R.size > 0 else 0.0
+        if purity < cs_min_purity:
+            continue
+        key = tuple(sorted(int(i) for i in members))
+        if key in seen:
+            continue
+        seen.add(key)
+        credible_sets.append({
+            "cs_id": len(credible_sets) + 1,
+            "indices": [int(i) for i in members],
+            "size": int(len(members)),
+            "posterior_mass": float(np.sum(row[members])),
+            "purity_min_abs_r": purity,
+        })
+
+    return {
+        "pips": pips,
+        "alpha": alpha,
+        "credible_sets": credible_sets,
+        "converged": converged,
+        "n_iter": n_iter,
+    }

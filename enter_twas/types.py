@@ -36,6 +36,17 @@ class MissingReason(str, Enum):
     INVALID_INPUT = "INVALID_INPUT"
     LOW_COVERAGE = "LOW_COVERAGE"
     CONE_DISCORDANT = "CONE_DISCORDANCE"
+    # Harmonized cross-repo members (cgr-enter v5.1.1 parity)
+    INSUFFICIENT_INSTRUMENTS = "INSUFFICIENT_INSTRUMENTS"
+    UNDERPOWERED_HEIDI = "UNDERPOWERED_HEIDI"
+    NOT_PROFILED = "NOT_PROFILED"
+    UNINSTRUMENTED = "UNINSTRUMENTED"
+    PENDING_EXTERNAL = "PENDING_EXTERNAL"
+    LD_UNRESOLVED = "LD_UNRESOLVED"
+    QC_FAIL = "QC_FAIL"
+    NOT_COMPUTED = "NOT_COMPUTED"
+    PSEUDOREPLICATION = "PSEUDOREPLICATION"
+    DIVISION_BY_ZERO = "DIVISION_BY_ZERO"
 
 
 class MissingSentinel:
@@ -210,7 +221,26 @@ _TISSUE_UBERON_MAP: Dict[str, str] = {
     "brain-cortex": "UBERON:0000956",
     "cortex": "UBERON:0000956",
     "dlpfc": "UBERON:0000956",
-    "frontal-cortex": "UBERON:0000956",
+    "brain": "UBERON:0000955",
+    "brain-naive": "UBERON:0000956",
+    "frontal-cortex": "UBERON:0001870",
+    "brain-frontal-cortex": "UBERON:0001870",
+    "anterior-cingulate-cortex": "UBERON:0009835",
+    "brain-anterior-cingulate-cortex": "UBERON:0009835",
+    "acc": "UBERON:0009835",
+    "hippocampus": "UBERON:0001954",
+    "brain-hippocampus": "UBERON:0001954",
+    "amygdala": "UBERON:0001876",
+    "brain-amygdala": "UBERON:0001876",
+    "basal-ganglia": "UBERON:0002420",
+    "striatum": "UBERON:0002420",
+    "caudate": "UBERON:0001873",
+    "brain-caudate": "UBERON:0001873",
+    "putamen": "UBERON:0001874",
+    "brain-putamen": "UBERON:0001874",
+    "nucleus-accumbens": "UBERON:0001882",
+    "brain-nucleus-accumbens": "UBERON:0001882",
+    "nacc": "UBERON:0001882",
     "whole-blood": "UBERON:0000178",
     "peripheral-blood": "UBERON:0000178",
     "blood": "UBERON:0000178",
@@ -328,16 +358,32 @@ class LDBlockInput:
     ld_null_emp: Optional[np.ndarray] = None  # deprecated alias for ld_alt_panel
     n_ref: Optional[int] = None
     gene_cones: Optional[Dict[str, BiologicalCone]] = None
+    geno_ref: Optional[np.ndarray] = None  # optional (n_ref, p) standardized reference genotypes
 
     def get_comparator_ld(self) -> Optional[np.ndarray]:
         return self.ld_alt_panel if self.ld_alt_panel is not None else self.ld_null_emp
+
+    def get_ld_ref(self) -> np.ndarray:
+        if self.ld_ref is not None:
+            return np.asarray(self.ld_ref, dtype=float)
+        if self.geno_ref is not None:
+            X = np.asarray(self.geno_ref, dtype=float)
+            Xc = X - np.mean(X, axis=0, keepdims=True)
+            norms = np.linalg.norm(Xc, axis=0, keepdims=True)
+            norms = np.where(norms > 1e-12, norms, 1.0)
+            Xu = Xc / norms
+            R = Xu.T @ Xu
+            R = 0.5 * (R + R.T)
+            np.fill_diagonal(R, 1.0)
+            return R
+        raise ValueError(f"Block {self.block_id}: either ld_ref or geno_ref must be provided.")
 
 
 @dataclass(frozen=True)
 class RunConfig:
     """Unified frozen configuration covering all 6 stages and GeneSetEngine (hashed into ledger.json)."""
 
-    package_version: str = "1.4.0"
+    package_version: str = "1.5.0"
     bar_increment: int = BAR_INCREMENT
     # Stage 1: weights
     huber_k: float = 1.345
