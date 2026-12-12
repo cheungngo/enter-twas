@@ -21,7 +21,7 @@ import numpy as np
 from scipy.stats import norm
 
 from .ld_audit import FramePerturbLDMonitor, cauchy_acat, liji_effective_tests, twas_ld_sensitivity
-from .types import DocumentaryRubric, LDBlockInput, MaybeFloat, MissingReason, MissingSentinel
+from .types import BAR_INCREMENT, DocumentaryRubric, LDBlockInput, MaybeFloat, MissingReason, MissingSentinel
 
 
 def _bh_adjust(pvals: np.ndarray, alpha: float) -> Tuple[np.ndarray, np.ndarray]:
@@ -736,4 +736,145 @@ def fit_low_rank_susie_rss(
         "credible_sets": credible_sets,
         "converged": converged,
         "n_iter": n_iter,
+    }
+
+
+def susie_rss_eb_multi_ancestry(
+    z_by_pop: Dict[str, np.ndarray],
+    R_by_pop: Dict[str, np.ndarray],
+    snps: Sequence[str],
+    *,
+    L: int = 3,
+    prior_grid: Sequence[float] = (0.05, 0.2, 0.5, 1.0, 2.0, 5.0),
+    elbo_tol: float = 1e-4,
+    min_logbf: float = 2.0,
+    max_iter: int = 50,
+) -> Dict[str, Any]:
+    """Multi-ancestry Empirical-Bayes SuSiE-RSS with ELBO convergence, null-CS guard & Cochran Q het (Study 086SvE v4.0)."""
+    from scipy import stats as _st
+    pops = [p for p in z_by_pop if p in R_by_pop]
+    p = len(snps)
+    if not pops or p < 2:
+        return {"pips": np.zeros(p), "n_cs": 0, "n_pruned_null": L, "converged": False, "n_iters": 0, "max_logbf": 0.0, "het_p": [], "bar_increment": BAR_INCREMENT}
+    Zs = {pop: np.asarray(z_by_pop[pop], dtype=np.float64) for pop in pops}
+    Rs = {pop: np.asarray(R_by_pop[pop], dtype=np.float64) for pop in pops}
+    alpha = np.full((L, p), 1.0 / p, dtype=np.float64)
+    mu = {pop: np.zeros((L, p), dtype=np.float64) for pop in pops}
+    log_bfs = np.zeros(L, dtype=np.float64)
+    prev_elbo = -math.inf
+    converged = False
+    n_iters = 0
+
+    for it in range(1, max_iter + 1):
+        n_iters = it
+        elbo_it = 0.0
+        for l_i in range(L):
+            best_lml = -math.inf
+            best_alpha = np.full(p, 1.0 / p)
+            best_mu: Dict[str, np.ndarray] = {}
+            for s0 in prior_grid:
+                lbf_sum = np.zeros(p, dtype=np.float64)
+                mu_cand: Dict[str, np.ndarray] = {}
+                for pop in pops:
+                    pred_other = np.zeros(p, dtype=np.float64)
+                    for k_i in range(L):
+                        if k_i != l_i:
+                            pred_other += Rs[pop] @ (alpha[k_i] * mu[pop][k_i])
+                    r_l = Zs[pop] - pred_other
+                    lbf_p = 0.5 * (-math.log(1.0 + s0) + (s0 / (1.0 + s0)) * np.square(r_l))
+                    lbf_sum += lbf_p
+                    mu_cand[pop] = (s0 / (1.0 + s0)) * r_l
+                m_bf = float(np.max(lbf_sum))
+                lml = m_bf + math.log(float(np.mean(np.exp(lbf_sum - m_bf))))
+                if lml > best_lml:
+                    best_lml = lml
+                    w = np.exp(lbf_sum - m_bf)
+                    best_alpha = w / float(np.sum(w))
+                    best_mu = mu_cand
+            alpha[l_i] = best_alpha
+            for pop in pops:
+                mu[pop][l_i] = best_mu[pop]
+            log_bfs[l_i] = best_lml
+            elbo_it += best_lml
+        if abs(elbo_it - prev_elbo) < elbo_tol:
+            converged = True
+            break
+        prev_elbo = elbo_it
+
+    kept = [l_i for l_i in range(L) if float(log_bfs[l_i]) >= min_logbf]
+    pips = 1.0 - np.prod(1.0 - alpha[kept], axis=0) if kept else np.zeros(p, dtype=np.float64)
+    cs_list = []
+    for l_i in kept:
+        order = np.argsort(alpha[l_i])[::-1]
+        cs_idx, cum = [], 0.0
+        for idx in order:
+            cs_idx.append(int(idx))
+            cum += float(alpha[l_i, idx])
+            if cum >= 0.95:
+                break
+        cs_list.append([str(snps[i]) for i in cs_idx])
+
+    # Cross-ancestry Cochran Q heterogeneity per SNP when >= 2 populations
+    het_p: List[float] = []
+    if len(pops) >= 2:
+        mat = np.vstack([Zs[pop] for pop in pops])
+        mean_z = np.mean(mat, axis=0)
+        q_stat = np.sum(np.square(mat - mean_z[None, :]), axis=0)
+        het_p = [float(_st.chi2.sf(float(q), df=len(pops) - 1)) for q in q_stat]
+
+    return {
+        "pips": np.round(pips, 6),
+        "credible_sets": cs_list,
+        "n_cs": len(cs_list),
+        "n_pruned_null": int(L - len(kept)),
+        "max_logbf": round(float(np.max(log_bfs)), 4) if log_bfs.size else 0.0,
+        "converged": converged,
+        "n_iters": n_iters,
+        "het_p": het_p,
+        "bar_increment": BAR_INCREMENT,
+    }
+
+
+def conditional_pathway_drop_block(
+    gene_z: Dict[str, float],
+    pathway_genes: Sequence[str],
+    block_genes: Sequence[str],
+    *,
+    min_logo_abs_z: float = 2.0,
+) -> Dict[str, Any]:
+    """Conditional pathway unmasking after dropping a dense-LD block + LOGO jackknife (Study 086SvE v4.0)."""
+    from scipy import stats as _st
+    blk_set = {str(g).upper() for g in block_genes}
+    all_pw = [str(g).upper() for g in pathway_genes if str(g).upper() in gene_z and math.isfinite(float(gene_z[str(g).upper()]))]
+    rem_pw = [g for g in all_pw if g not in blk_set]
+    if len(all_pw) < 3 or len(rem_pw) < 3:
+        miss = MissingSentinel(MissingReason.LOW_COVERAGE, "insufficient_pathway_genes")
+        return {"n_full": len(all_pw), "n_no_block": len(rem_pw), "z_full": miss, "z_no_block": miss, "p_no_block": miss, "logo_worst_z": miss, "logo_top_driver": None, "logo_polygenic_pass": False, "unmasking_class": "INSUFFICIENT_GENES", "bar_increment": BAR_INCREMENT}
+    v_full = np.array([float(gene_z[g]) for g in all_pw], dtype=np.float64)
+    v_rem = np.array([float(gene_z[g]) for g in rem_pw], dtype=np.float64)
+    z_full = float(np.sum(v_full) / math.sqrt(v_full.size))
+    z_rem = float(np.sum(v_rem) / math.sqrt(v_rem.size))
+    p_rem = float(2.0 * _st.norm.sf(abs(z_rem)))
+    logo_zs = [(rem_pw[k], float(np.sum(np.delete(v_rem, k)) / math.sqrt(v_rem.size - 1))) for k in range(v_rem.size)]
+    top_drv, worst_z = min(logo_zs, key=lambda kv: abs(kv[1]))
+    logo_pass = bool(abs(worst_z) >= min_logo_abs_z and (z_rem * worst_z > 0.0))
+    if abs(z_full) < 2.0 and abs(z_rem) >= 2.0 and logo_pass:
+        u_cls = "UNMASKED_EXTRA_BLOCK"
+    elif abs(z_full) >= 2.0 and abs(z_rem) >= 2.0 and logo_pass:
+        u_cls = "POLYGENIC_SURVIVED"
+    elif abs(z_full) >= 2.0 and abs(z_rem) < 2.0:
+        u_cls = "BLOCK_DRIVEN"
+    else:
+        u_cls = "NULL_OR_SINGLE_GENE"
+    return {
+        "n_full": len(all_pw),
+        "n_no_block": len(rem_pw),
+        "z_full": round(z_full, 4),
+        "z_no_block": round(z_rem, 4),
+        "p_no_block": p_rem,
+        "logo_worst_z": round(worst_z, 4),
+        "logo_top_driver": top_drv,
+        "logo_polygenic_pass": logo_pass,
+        "unmasking_class": u_cls,
+        "bar_increment": BAR_INCREMENT,
     }

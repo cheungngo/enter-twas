@@ -1,4 +1,4 @@
-# Enter-TWAS (`v1.4.0`)
+# Enter-TWAS (`v1.6.0`)
 
 **Auditable, Zero-Imputation Multi-Omic TWAS Framework**
 
@@ -12,13 +12,13 @@
 `enter-twas` runs out of the box with **zero external private dependencies** (`numpy`, `scipy`, `pandas` only) and automatically upgrades to the shared audited `enter-core>=0.2.0` backend when installed:
 
 - **Standalone mode (`pip install -e .`):** Uses built-in numerically equivalent implementations in `enter_twas/_compat.py` (exact log-space ACAT, Besag–Clifford sequential stopping, ADR-003 L1000 scoring, cutoff stability certificates, and built-in AST guard).
-- **Wired mode (`pip install -e .` + `pip install git+https://github.com/cheungngo/enter-core@v0.3.0`):** Delegates shared primitives and AST linting directly to `enter_core` after a strict PEP 440 version, `__distribution__ == "enter-core"`, and `BAR_INCREMENT == 0` handshake (`enter_twas.ENTER_CORE_WIRED == True`).
+- **Wired mode (`pip install -e .` + `pip install git+https://github.com/cheungngo/enter-core@v0.4.0`):** Delegates shared primitives and AST linting directly to `enter_core` after a strict PEP 440 version, `__distribution__ == "enter-core"`, and `BAR_INCREMENT == 0` handshake (`enter_twas.ENTER_CORE_WIRED == True`).
 
 | Package | Version | Status | `BAR_INCREMENT` |
 | --- | --- | --- | --- |
-| `enter-core` | `0.3.0` | Shared audited kernel (optional extra) | `0` |
-| `cgr-enter` | `5.1.0` | Spatial / meta / governance engines | `0` |
-| `enter-twas` | `1.4.0` | 6-stage multi-omic TWAS & dual-ledger | `0` |
+| `enter-core` | `0.4.0` | Shared audited kernel (optional extra) | `0` |
+| `cgr-enter` | `5.2.0` | Spatial / meta / governance engines | `0` |
+| `enter-twas` | `1.6.0` | 6-stage multi-omic TWAS & dual-ledger | `0` |
 
 ## What Changed in `v1.4.0`
 
@@ -37,7 +37,7 @@
 pip install -e .
 
 # Optional: also install enter-core 0.3.0 for shared-kernel delegation
-# pip install "git+https://github.com/cheungngo/enter-core@v0.3.0"
+# pip install "git+https://github.com/cheungngo/enter-core@v0.4.0"
 
 # 1. Run all unit, regression, parity, and python -O tests
 #    (41/41 wired; 37 passed + 4 optional-extra skips standalone)
@@ -62,3 +62,11 @@ python3 fixtures/run_public_fixture.py
 ## License & Citation
 
 MIT License. Maintained by **Ngo Cheung**. See `CITATION.cff`, `.zenodo.json`, and `docs/Enter_TWAS_v1.1.0_Manuscript_and_SuppNote.pdf`.
+
+## What Changed in `v1.6.0` (Promoted from Study 086S & 086S-O Notebooks)
+
+- **Allele-Aligned PLINK 1.9 LD Engine & Coupled Kriging (`ld_audit.py`):** Added pure-numpy `read_plink_ld_matrix` with strict `align_allele_sign` (exact, swapped, complement strand flip, zero-coercion mismatch drop), local vs. global `kriging_ld_eps_op_coupled` (`max_{j!=i}|R_ij| >= 0.10`), and `afr_ld_decoupling_index` ($1 - r^2_{\text{AFR}}/r^2_{\text{EUR}}$).
+- **Multi-Ancestry EB SuSiE-RSS & Conditional Block Unmasking (`finemap.py`):** Added `susie_rss_eb_multi_ancestry` (Empirical-Bayes $\sigma_{0,l}^2$ grid search, ELBO convergence, `logBF >= 2.0` null-CS pruning, and Cochran $Q$ cross-ancestry heterogeneity) and `conditional_pathway_drop_block` (single/dual dense-LD block drop + Leave-One-Gene-Out polygenicity jackknife).
+- **Multi-Trait Colocalization (`smr_coloc.py`):** Added `compute_hyprcoloc` (Wakefield log-ABF $K$-trait joint colocalization wired onto `enter-core>=0.4.0` with standalone fallback).
+- **Composite Variant ID, Gandal 2018 & GEO Chronic-AP Parsers (`io.py`):** Added `parse_composite_varid` (`chr1_12345_A_G_b38` / `1:12345:A:G` / `rsID`), `parse_gandal2018_table_s2` (exact Wald $Z = \text{log2FC}/\text{SE}$ across SCZ/BD/ASD/MDD), and `parse_geo_series_matrix_ap` (frontal-cortex-filtered Welch $t$).
+- **Ecosystem Alignment:** Synchronized `package_version = "1.6.0"` with `enter-core>=0.4.0` and `cgr-enter>=5.2.0` (`BAR_INCREMENT = 0`, zero AST guard violations).

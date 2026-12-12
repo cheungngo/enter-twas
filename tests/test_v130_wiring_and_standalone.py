@@ -18,7 +18,7 @@ from enter_twas.experimental import (
 
 class TestEnterTwasV130(unittest.TestCase):
     def test_version_and_backend_contract(self) -> None:
-        self.assertEqual(enter_twas.__version__, "1.5.0")
+        self.assertEqual(enter_twas.__version__, "1.6.0")
         self.assertEqual(enter_twas.BAR_INCREMENT, 0)
         self.assertEqual(enter_twas.ENTER_CORE_COMPAT["bar_increment"], 0)
         self.assertIs(enter_twas.harmonise_alleles, enter_twas.harmonize_alleles)

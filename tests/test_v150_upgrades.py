@@ -41,9 +41,9 @@ from enter_twas import (
 
 class TestV150Upgrades(unittest.TestCase):
     def test_version_and_default_alignment(self) -> None:
-        self.assertEqual(__version__, "1.5.0")
+        self.assertEqual(__version__, "1.6.0")
         cfg = RunConfig()
-        self.assertEqual(cfg.package_version, "1.5.0")
+        self.assertEqual(cfg.package_version, "1.6.0")
         fm = TowerCutJointSuSiE()
         self.assertEqual(fm.cs_coverage, cfg.cs_coverage)
         exp = DualLedgerExporter()

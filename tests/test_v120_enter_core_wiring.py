@@ -27,7 +27,7 @@ class TestEnterTwasV120Wiring(unittest.TestCase):
     def test_enter_core_live_handshake(self) -> None:
         import enter_core
 
-        self.assertEqual(enter_twas.__version__, "1.4.0")
+        self.assertEqual(enter_twas.__version__, "1.6.0")
         self.assertTrue(enter_twas.ENTER_CORE_COMPAT["enter_core_wired"])
         self.assertEqual(enter_twas.ENTER_CORE_VERSION, enter_core.__version__)
         self.assertEqual(enter_twas.BAR_INCREMENT, 0)

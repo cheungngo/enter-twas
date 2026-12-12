@@ -1,4 +1,4 @@
-"""Enter-TWAS v1.5.0: Auditable, Zero-Imputation Multi-Omic TWAS Framework.
+"""Enter-TWAS v1.6.0: Auditable, Zero-Imputation Multi-Omic TWAS Framework.
 
 Runs cleanly standalone (zero unhosted PyPI dependencies) and automatically wires onto
 `enter-core>=0.2.0` when installed. Experimental diagnostics (BHV CAT(0) curvature,
@@ -22,8 +22,15 @@ from ._compat import (
 from .ast_guard import audit_package_ast, scan_file_for_silent_coercions
 from .cascade import BackwardIntertwinerCascade, CascadeResult, PooledConeResult
 from .cat0 import CrossAncestryResult, deattenuated_corr
-from .finemap import BlockFineMapResult, CredibleSet, TowerCutJointSuSiE, fit_low_rank_susie_rss
-from .smr_coloc import SMRColocResult, classify_smr_coloc_tier, compute_coloc_abf, compute_smr_heidi_sparse
+from .finemap import (
+    BlockFineMapResult,
+    CredibleSet,
+    TowerCutJointSuSiE,
+    conditional_pathway_drop_block,
+    fit_low_rank_susie_rss,
+    susie_rss_eb_multi_ancestry,
+)
+from .smr_coloc import SMRColocResult, classify_smr_coloc_tier, compute_coloc_abf, compute_hyprcoloc, compute_smr_heidi_sparse
 from .genesets import GeneSetEngine, GeneSetRecord
 from .io import (
     check_deletion_trace_overlap,
@@ -36,13 +43,20 @@ from .io import (
     load_ld_matrix,
     load_predictdb_weights,
     load_s2o_priors,
+    parse_composite_varid,
+    parse_gandal2018_table_s2,
+    parse_geo_series_matrix_ap,
 )
 from .ld_audit import (
     FramePerturbLDMonitor,
     LDAuditResult,
     cauchy_acat,
     detect_allele_swapped_snps,
+    afr_ld_decoupling_index,
+    align_allele_sign,
+    kriging_ld_eps_op_coupled,
     liji_effective_tests,
+    read_plink_ld_matrix,
     twas_ld_sensitivity,
 )
 from .ledger import DualLedgerExporter, LedgerRecord, atomic_write_text
@@ -74,7 +88,7 @@ from .weights import (
     score_l1000_reversal,
 )
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 ENTER_CORE_COMPAT = {
     "version": __version__,
@@ -158,5 +172,15 @@ __all__ = [
     "kl_chernoff_sequential_pvalue",
     "moment_quotient_outlier_screen",
     "relative_sign_cancellation_audit",
+    "afr_ld_decoupling_index",
+    "align_allele_sign",
+    "compute_hyprcoloc",
+    "conditional_pathway_drop_block",
+    "kriging_ld_eps_op_coupled",
+    "parse_composite_varid",
+    "parse_gandal2018_table_s2",
+    "parse_geo_series_matrix_ap",
+    "read_plink_ld_matrix",
     "seesaw_coloc_power_budget",
+    "susie_rss_eb_multi_ancestry",
 ]

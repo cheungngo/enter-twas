@@ -15,13 +15,15 @@ Upgrades for v1.1.0:
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.stats import norm
 
-from .types import DocumentaryRubric, MaybeFloat, MissingReason, MissingSentinel, is_missing
+from .types import BAR_INCREMENT, DocumentaryRubric, MaybeFloat, MissingReason, MissingSentinel, is_missing
 
 _CHI2_1_MEDIAN: float = 0.4549364231195728
 
@@ -429,3 +431,193 @@ def liji_effective_tests(R: np.ndarray, eigvals: Optional[np.ndarray] = None) ->
     pos = np.abs(ev)
     m_eff = float(np.sum((pos >= 1.0).astype(float) + (pos - np.floor(pos))))
     return max(1.0, min(m_eff, float(len(ev))))
+
+
+_DNA_COMP_ET = {"A": "T", "T": "A", "C": "G", "G": "C"}
+
+
+def align_allele_sign(ea: str, nea: str, a1: str, a2: str) -> int:
+    """Align summary-stat (ea, nea) to PLINK .bim (a1, a2) counting A1: +1 exact, -1 swapped, 0 mismatch."""
+    from ._compat import ENTER_CORE_WIRED
+    if ENTER_CORE_WIRED:
+        try:
+            from enter_core.ld import align_allele_sign as _ec_align
+            return int(_ec_align(ea, nea, a1, a2))
+        except Exception:
+            pass
+    e1, e2 = str(ea).strip().upper(), str(nea).strip().upper()
+    b1, b2 = str(a1).strip().upper(), str(a2).strip().upper()
+    if not (e1 and e2 and b1 and b2) or e1 == "NAN" or e2 == "NAN":
+        return 0
+    if e1 == b1 and e2 == b2:
+        return 1
+    if e1 == b2 and e2 == b1:
+        return -1
+    is_pal = {b1, b2} in ({"A", "T"}, {"C", "G"})
+    if not is_pal and e1 in _DNA_COMP_ET and e2 in _DNA_COMP_ET:
+        c1, c2 = _DNA_COMP_ET[e1], _DNA_COMP_ET[e2]
+        if c1 == b1 and c2 == b2:
+            return 1
+        if c1 == b2 and c2 == b1:
+            return -1
+    return 0
+
+
+def _kriging_eps_op_core(R: np.ndarray, z: np.ndarray, rho_shrink: float = 0.05) -> float:
+    p = len(z)
+    if p < 2 or not np.all(np.isfinite(z)):
+        return 0.0
+    zn = float(np.linalg.norm(z))
+    if zn < 1e-8:
+        return 0.0
+    R_s = (1.0 - rho_shrink) * np.asarray(R, dtype=np.float64) + rho_shrink * np.eye(p)
+    R_off = R_s.copy()
+    np.fill_diagonal(R_off, 0.0)
+    zp = R_off @ z
+    dn = float(np.linalg.norm(zp))
+    if dn < 1e-8:
+        return 0.0
+    return round(float(np.linalg.norm(z - zp * (zn / dn)) / (2.0 * zn)), 4)
+
+
+def kriging_ld_eps_op_coupled(
+    R: np.ndarray,
+    z: np.ndarray,
+    *,
+    r_thr: float = 0.10,
+    rho_shrink: float = 0.05,
+) -> Dict[str, Any]:
+    """Compute both global and LD-coupled Kriging eps_op (Study 086SvE v4.0 & 086SvCp2 v5.0)."""
+    from ._compat import ENTER_CORE_WIRED
+    if ENTER_CORE_WIRED:
+        try:
+            from enter_core.ld import kriging_ld_eps_op_coupled as _ec_kc
+            out = _ec_kc(R, z, r_thr=r_thr, rho_shrink=rho_shrink)
+            return {
+                "eps_op_global": out.eps_op_global,
+                "eps_op_coupled": out.eps_op_coupled,
+                "n_coupled": out.n_coupled,
+                "r_threshold": out.r_threshold,
+                "bar_increment": BAR_INCREMENT,
+            }
+        except Exception:
+            pass
+    R_arr = np.asarray(R, dtype=np.float64)
+    z_arr = np.asarray(z, dtype=np.float64)
+    eps_g = _kriging_eps_op_core(R_arr, z_arr, rho_shrink=rho_shrink)
+    if len(z_arr) < 2 or not np.all(np.isfinite(z_arr)):
+        return {"eps_op_global": eps_g, "eps_op_coupled": 0.0, "n_coupled": 0, "r_threshold": r_thr, "bar_increment": BAR_INCREMENT}
+    R_off = np.abs(R_arr.copy())
+    np.fill_diagonal(R_off, 0.0)
+    coup = np.where(np.max(R_off, axis=1) >= r_thr)[0]
+    if coup.size < 2:
+        return {"eps_op_global": eps_g, "eps_op_coupled": 0.0, "n_coupled": int(coup.size), "r_threshold": r_thr, "bar_increment": BAR_INCREMENT}
+    eps_c = _kriging_eps_op_core(R_arr[np.ix_(coup, coup)], z_arr[coup], rho_shrink=rho_shrink)
+    return {"eps_op_global": eps_g, "eps_op_coupled": eps_c, "n_coupled": int(coup.size), "r_threshold": r_thr, "bar_increment": BAR_INCREMENT}
+
+
+def afr_ld_decoupling_index(r2_eur: float, r2_afr: float, *, min_eur_r2: float = 0.05) -> Any:
+    """Quantify EUR->AFR LD collapse (1 - r2_AFR / r2_EUR) with strict MissingSentinel fallback."""
+    if not (math.isfinite(r2_eur) and math.isfinite(r2_afr)) or r2_eur < min_eur_r2:
+        return MissingSentinel(MissingReason.NOT_EVALUATED, "r2_eur_below_threshold_or_nonfinite")
+    return round(float(1.0 - r2_afr / r2_eur), 4)
+
+
+def read_plink_ld_matrix(
+    plink_prefix: Any,
+    rsids: Sequence[str],
+    *,
+    z_vec: Optional[np.ndarray] = None,
+    ea_vec: Optional[Sequence[str]] = None,
+    nea_vec: Optional[Sequence[str]] = None,
+) -> Tuple[Optional[np.ndarray], Dict[str, Any]]:
+    """Pure-numpy PLINK 1.9 .bed/.bim/.fam allele-aligned signed LD matrix reader (Study 086SvCp2 v5.0)."""
+    from pathlib import Path as _Path
+    from ._compat import ENTER_CORE_WIRED
+    if ENTER_CORE_WIRED:
+        try:
+            from enter_core.ld import read_plink_ld_matrix as _ec_plink
+            out = _ec_plink(plink_prefix, rsids, z_vec=z_vec, ea_vec=ea_vec, nea_vec=nea_vec)
+            return out.ld_matrix, {
+                "n_matched": out.n_matched,
+                "n_aligned": out.n_aligned,
+                "n_flipped": out.n_flipped,
+                "n_dropped_ambig": out.n_dropped_ambig,
+                "align_mode": out.align_mode,
+                "bar_increment": BAR_INCREMENT,
+            }
+        except Exception:
+            pass
+    pref = _Path(plink_prefix)
+    meta: Dict[str, Any] = {"n_matched": 0, "n_aligned": 0, "n_flipped": 0, "n_dropped_ambig": 0, "align_mode": "FILES_MISSING", "bar_increment": BAR_INCREMENT}
+    bed_p, bim_p, fam_p = _Path(f"{pref}.bed"), _Path(f"{pref}.bim"), _Path(f"{pref}.fam")
+    if not (bed_p.exists() and bim_p.exists() and fam_p.exists()):
+        return None, meta
+    with open(fam_p, "r", encoding="utf-8", errors="ignore") as fh:
+        n_samples = sum(1 for ln in fh if ln.strip())
+    if n_samples < 20:
+        return None, meta
+    tset = set(rsids)
+    bh: Dict[str, Tuple[int, str, str]] = {}
+    with open(bim_p, "r", encoding="utf-8", errors="ignore") as fh:
+        for i_ln, ln in enumerate(fh):
+            ps = ln.split()
+            if len(ps) >= 6 and ps[1] in tset and ps[1] not in bh:
+                bh[ps[1]] = (i_ln, ps[4].upper(), ps[5].upper())
+                if len(bh) == len(tset):
+                    break
+    mpos = [i for i, rs in enumerate(rsids) if rs in bh]
+    meta["n_matched"] = len(mpos)
+    if len(mpos) < 3:
+        return None, meta
+    has_al = ea_vec is not None and nea_vec is not None and len(ea_vec) == len(rsids) and len(nea_vec) == len(rsids)
+    bps = (n_samples + 3) // 4
+    lut = np.array([2.0, np.nan, 1.0, 0.0], dtype=np.float64)
+    urows, vpos = [], []
+    with open(bed_p, "rb") as fb:
+        magic = fb.read(3)
+        if len(magic) < 3 or magic[0] != 0x6C or magic[1] != 0x1B or magic[2] != 0x01:
+            return None, meta
+        for pos in mpos:
+            s_idx, ba1, ba2 = bh[rsids[pos]]
+            sgn = 1.0
+            if has_al and ea_vec is not None and nea_vec is not None:
+                a_s = align_allele_sign(ea_vec[pos], nea_vec[pos], ba1, ba2)
+                if a_s == 0:
+                    meta["n_dropped_ambig"] += 1
+                    continue
+                if a_s == -1:
+                    meta["n_flipped"] += 1
+                sgn = float(a_s)
+            fb.seek(3 + s_idx * bps)
+            raw = np.frombuffer(fb.read(bps), dtype=np.uint8)
+            if len(raw) < bps:
+                continue
+            codes = np.empty(bps * 4, dtype=np.uint8)
+            codes[0::4], codes[1::4], codes[2::4], codes[3::4] = raw & 3, (raw >> 2) & 3, (raw >> 4) & 3, (raw >> 6) & 3
+            g = lut[codes[:n_samples]]
+            fin = np.isfinite(g)
+            if int(np.sum(fin)) < max(20, int(0.8 * n_samples)):
+                continue
+            mu = float(np.mean(g[fin]))
+            cent = sgn * (np.where(fin, g, mu) - mu)
+            nm = float(np.linalg.norm(cent))
+            if nm <= 1e-6:
+                continue
+            urows.append(cent / nm)
+            vpos.append(pos)
+    if len(vpos) < 3:
+        return None, meta
+    Z = np.vstack(urows)
+    C = 0.5 * (np.clip(Z @ Z.T, -1.0, 1.0) + np.clip(Z @ Z.T, -1.0, 1.0).T)
+    np.fill_diagonal(C, 1.0)
+    meta["align_mode"] = "ALLELE_EXACT" if has_al else "RAW_PLINK_A1"
+    meta["n_aligned"] = len(vpos)
+    R = np.eye(len(rsids), dtype=np.float64)
+    R[np.ix_(vpos, vpos)] = C
+    ev, ec = np.linalg.eigh(0.5 * (R + R.T))
+    Rp = ec @ np.diag(np.maximum(ev, 1e-3)) @ ec.T
+    dn = np.sqrt(np.maximum(np.diag(Rp), 1e-12))
+    Rp = Rp / np.outer(dn, dn)
+    np.fill_diagonal(Rp, 1.0)
+    return Rp, meta

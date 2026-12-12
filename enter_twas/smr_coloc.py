@@ -308,3 +308,67 @@ def classify_smr_coloc_tier(
     if pip_pass:
         return LedgerTier.H2_FINEMAP_COLOC, ()
     return LedgerTier.H2_FINEMAPPED, ()
+
+
+def compute_hyprcoloc(
+    betas: np.ndarray,
+    ses: np.ndarray,
+    snps: Sequence[str],
+    trait_names: Sequence[str],
+    *,
+    prior_var: float = 0.04,
+    p_shared: float = 1e-4,
+    p_single: float = 1e-4,
+) -> Dict[str, Any]:
+    """Multi-trait Bayesian colocalization (HyPrColoc) promoted from Study 086SvBp2 v4 / 086SvCp2 v5."""
+    from ._compat import ENTER_CORE_WIRED
+    if ENTER_CORE_WIRED:
+        try:
+            from enter_core.coloc import compute_hyprcoloc as _ec_hc
+            out = _ec_hc(betas, ses, snps, trait_names, prior_var=prior_var, p_shared=p_shared, p_single=p_single)
+            return {
+                "n_traits": out.n_traits,
+                "n_snps": out.n_snps,
+                "traits": list(out.traits),
+                "PP_coloc": out.pp_coloc.unwrap() if not out.pp_coloc.is_missing else MissingSentinel(MissingReason.NOT_EVALUATED, "hyprcoloc_missing"),
+                "PP_regional": out.pp_regional.unwrap() if not out.pp_regional.is_missing else MissingSentinel(MissingReason.NOT_EVALUATED, "hyprcoloc_missing"),
+                "candidate_snp": out.candidate_snp,
+                "candidate_PP": out.candidate_pp.unwrap() if not out.candidate_pp.is_missing else MissingSentinel(MissingReason.NOT_EVALUATED, "hyprcoloc_missing"),
+                "bar_increment": BAR_INCREMENT,
+            }
+        except Exception:
+            pass
+    B = np.asarray(betas, dtype=np.float64)
+    S = np.asarray(ses, dtype=np.float64)
+    if B.ndim != 2 or S.shape != B.shape or B.shape[0] < 2 or len(snps) != B.shape[1]:
+        miss = MissingSentinel(MissingReason.INVALID_INPUT, "hyprcoloc_shape_mismatch")
+        return {"n_traits": 0, "n_snps": 0, "traits": list(trait_names), "PP_coloc": miss, "PP_regional": miss, "candidate_snp": None, "candidate_PP": miss, "bar_increment": BAR_INCREMENT}
+    ok = np.all(np.isfinite(B), axis=0) & np.all(np.isfinite(S) & (S > 0.0), axis=0)
+    idx = np.where(ok)[0]
+    if idx.size < 2:
+        miss = MissingSentinel(MissingReason.LOW_COVERAGE, "fewer_than_2_valid_snps")
+        return {"n_traits": int(B.shape[0]), "n_snps": int(idx.size), "traits": list(trait_names), "PP_coloc": miss, "PP_regional": miss, "candidate_snp": None, "candidate_PP": miss, "bar_increment": BAR_INCREMENT}
+    B_ok, S_ok = B[:, idx], S[:, idx]
+    snps_ok = [str(snps[int(i)]) for i in idx]
+    V = np.square(S_ok)
+    r = prior_var / (prior_var + V)
+    labf = 0.5 * (np.log(1.0 - r) + r * np.square(B_ok / S_ok))
+    joint = np.sum(labf, axis=0)
+    def _lse(a: np.ndarray) -> float:
+        m = float(np.max(a))
+        return m + math.log(float(np.sum(np.exp(a - m))))
+    lh_sh = math.log(p_shared) + _lse(joint)
+    lh_ind = float(np.sum([math.log(p_single) + _lse(labf[k]) for k in range(B_ok.shape[0])]))
+    den = _lse(np.array([0.0, lh_sh, lh_ind], dtype=np.float64))
+    sp = np.exp(joint - _lse(joint))
+    ti = int(np.argmax(sp))
+    return {
+        "n_traits": int(B_ok.shape[0]),
+        "n_snps": len(snps_ok),
+        "traits": [str(t) for t in trait_names],
+        "PP_coloc": round(float(math.exp(lh_sh - den)), 6),
+        "PP_regional": round(float(math.exp(_lse(np.array([lh_sh, lh_ind])) - den)), 6),
+        "candidate_snp": snps_ok[ti],
+        "candidate_PP": round(float(sp[ti]), 6),
+        "bar_increment": BAR_INCREMENT,
+    }

@@ -22,10 +22,10 @@ from enter_twas.weights import _clip_polygon_to_box, _poly_area, clipped_voronoi
 
 class TestEnterTWASv140AuditFixes(unittest.TestCase):
     def test_version_sync_and_config_hash_invariance(self) -> None:
-        self.assertEqual(enter_twas.__version__, "1.5.0")
+        self.assertEqual(enter_twas.__version__, "1.6.0")
         self.assertEqual(enter_twas.BAR_INCREMENT, 0)
         pyproj = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertEqual(pyproj["project"]["version"], "1.5.0")
+        self.assertEqual(pyproj["project"]["version"], "1.6.0")
         self.assertEqual(pyproj["project"]["license"], "MIT")
         c1 = RunConfig(package_version="1.5.0")
         c2 = RunConfig(package_version="1.4.99")

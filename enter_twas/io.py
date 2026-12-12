@@ -11,6 +11,8 @@ Fixes implemented for v1.1.0:
 
 from __future__ import annotations
 
+import math
+
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -416,3 +418,117 @@ def check_deletion_trace_overlap(aligned: SentinelArray, min_coverage: float = 0
 
 # Cross-package British spelling alias aligned with enter-core and cgr-enter
 harmonise_alleles = harmonize_alleles
+
+
+def parse_composite_varid(raw_id: str) -> Dict[str, Any]:
+    """Parse composite variant IDs (chr1_12345_A_G_b38, 1:12345:A:G, rs12345) promoted from Study 086S-O v2.1."""
+    s = str(raw_id).strip()
+    if s.lower().startswith("rs") and s[2:].isdigit():
+        return {"kind": "rsid", "rsid": s.lower(), "chr": None, "pos": None, "a1": None, "a2": None}
+    sep = "_" if "_" in s else (":" if ":" in s else "")
+    if sep:
+        parts = s.split(sep)
+        if len(parts) >= 4:
+            ch = parts[0].lower().replace("chr", "")
+            try:
+                pos = int(parts[1])
+            except ValueError:
+                pos = None
+            return {"kind": "cpra", "rsid": None, "chr": ch, "pos": pos, "a1": parts[2].upper(), "a2": parts[3].upper()}
+    return {"kind": "unknown", "rsid": None, "chr": None, "pos": None, "a1": None, "a2": None}
+
+
+def parse_gandal2018_table_s2(df: pd.DataFrame, *, min_genes: int = 100) -> Dict[str, Dict[str, float]]:
+    """Parse Gandal 2018 Science TableS2 RNA-seq summary stats into {Gandal2018_<DX>: {GENE: Z}} (Study 086SvCp2 v5.0)."""
+    from scipy import stats as _st
+    if df.empty:
+        return {}
+    cl = {str(c).strip().lower(): c for c in df.columns}
+    g_col = next((cl[k] for k in ("hgnc_symbol", "gene_name", "external_gene_name", "symbol", "gene_symbol", "gene") if k in cl), None)
+    if g_col is None:
+        return {}
+    genes = df[g_col].astype(str).str.strip().str.upper().values
+    out: Dict[str, Dict[str, float]] = {}
+    for dx in ("SCZ", "BD", "ASD", "MDD"):
+        dl = dx.lower()
+        fc_c = next((c for c in df.columns if dl in c.lower() and ("log2fc" in c.lower() or "logfc" in c.lower())), None)
+        se_c = next((c for c in df.columns if dl in c.lower() and (c.lower().endswith(".se") or "_se" in c.lower())), None)
+        p_c = next((c for c in df.columns if dl in c.lower() and ("p.val" in c.lower() or "pvalue" in c.lower())), None)
+        if fc_c is not None and se_c is not None:
+            fv = pd.to_numeric(df[fc_c], errors="coerce").values.astype(np.float64)
+            sv = pd.to_numeric(df[se_c], errors="coerce").values.astype(np.float64)
+            vals = np.where(np.isfinite(fv) & np.isfinite(sv) & (sv > 1e-12), fv / sv, np.nan)
+        elif fc_c is not None and p_c is not None:
+            fv = pd.to_numeric(df[fc_c], errors="coerce").values.astype(np.float64)
+            pv = pd.to_numeric(df[p_c], errors="coerce").values.astype(np.float64)
+            vals = np.full(len(fv), np.nan, dtype=np.float64)
+            for i in range(len(fv)):
+                if math.isfinite(fv[i]) and math.isfinite(pv[i]) and 0.0 < pv[i] <= 1.0:
+                    vals[i] = (1.0 if fv[i] >= 0.0 else -1.0) * float(_st.norm.isf(max(1e-300, pv[i]) / 2.0))
+        else:
+            continue
+        gm: Dict[str, float] = {}
+        for g, zv in zip(genes, vals):
+            if g and g != "NAN" and math.isfinite(zv):
+                prev = gm.get(g)
+                if prev is None or abs(zv) > abs(prev):
+                    gm[g] = float(zv)
+        if len(gm) >= min_genes:
+            out[f"Gandal2018_{dx}"] = gm
+    return out
+
+
+def parse_geo_series_matrix_ap(matrix_bytes: bytes, probe_to_sym: Dict[str, str]) -> Dict[str, float]:
+    """Parse GEO chronic-antipsychotic Series Matrix (e.g. GSE66277) into frontal-cortex Welch t-stats (Study 086SvCp2 v5.0)."""
+    import gzip as _gz
+    from scipy import stats as _st
+    txt = _gz.decompress(matrix_bytes).decode("utf-8", errors="ignore") if matrix_bytes[:2] == b"\x1f\x8b" else matrix_bytes.decode("utf-8", errors="ignore")
+    lines = txt.splitlines()
+    titles: List[str] = []
+    chars_rows: List[List[str]] = []
+    data_start = -1
+    for idx, ln in enumerate(lines):
+        if ln.startswith("!Sample_title"):
+            titles = [t.strip().strip('"') for t in ln.split("\t")[1:]]
+        elif ln.startswith("!Sample_characteristics_ch1") or ln.startswith("!Sample_source_name_ch1"):
+            chars_rows.append([t.strip().strip('"') for t in ln.split("\t")[1:]])
+        elif ln.startswith("!series_matrix_table_begin"):
+            data_start = idx + 1
+            break
+    if data_start < 0 or not titles:
+        return {}
+    ap_idx, veh_idx = [], []
+    for s_i in range(len(titles)):
+        mtxt = " ".join([titles[s_i]] + [cr[s_i] for cr in chars_rows if s_i < len(cr)]).lower()
+        has_non_ctx = any(r in mtxt for r in ("striatum", "hippocampus", "cerebellum", "liver"))
+        if not (any(r in mtxt for r in ("cortex", "pfc", "frontal", "fc_")) or not has_non_ctx):
+            continue
+        if any(k in mtxt for k in ("haloperidol", "risperidone", "olanzapine", "clozapine", "antipsychotic")):
+            ap_idx.append(s_i)
+        elif any(k in mtxt for k in ("vehicle", "saline", "control", "ctrl", "untreated")):
+            veh_idx.append(s_i)
+    if len(ap_idx) < 2 or len(veh_idx) < 2:
+        return {}
+    out: Dict[str, float] = {}
+    for ln in lines[data_start + 1:]:
+        if ln.startswith("!series_matrix_table_end") or not ln.strip():
+            break
+        parts = ln.split("\t")
+        if len(parts) <= max(max(ap_idx), max(veh_idx)) + 1:
+            continue
+        sym = probe_to_sym.get(parts[0].strip().strip('"'), "").strip().upper()
+        if not sym:
+            continue
+        try:
+            a_v = np.array([float(parts[i + 1]) for i in ap_idx], dtype=np.float64)
+            v_v = np.array([float(parts[i + 1]) for i in veh_idx], dtype=np.float64)
+        except ValueError:
+            continue
+        a_v, v_v = a_v[np.isfinite(a_v)], v_v[np.isfinite(v_v)]
+        if a_v.size >= 2 and v_v.size >= 2:
+            t_val = float(_st.ttest_ind(a_v, v_v, equal_var=False).statistic)
+            if math.isfinite(t_val):
+                prev = out.get(sym)
+                if prev is None or abs(t_val) > abs(prev):
+                    out[sym] = round(t_val, 5)
+    return out
