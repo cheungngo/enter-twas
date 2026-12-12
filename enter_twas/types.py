@@ -200,7 +200,20 @@ class LedgerTier(str, Enum):
     H0_NO_EVIDENCE = "H0"
     H1_ASSOCIATION = "H1"
     H2_FINEMAPPED = "H2_FINEMAPPED"
+    H2_COLOC_ONLY = "H2_COLOC_ONLY"
     H2_FINEMAP_COLOC = "H2_FINEMAP_COLOC"
+
+
+def to_enter_core_genetic_tier(tier: LedgerTier) -> str:
+    """Map Enter-TWAS LedgerTier onto enter-core GeneticTier names without collapsing H2 flavours (T666U D5)."""
+    mapping = {
+        LedgerTier.H0_NO_EVIDENCE: "H0",
+        LedgerTier.H1_ASSOCIATION: "H1",
+        LedgerTier.H2_FINEMAPPED: "H2_FINEMAPPED",
+        LedgerTier.H2_COLOC_ONLY: "H2_COLOC_CRITERIA_MET",
+        LedgerTier.H2_FINEMAP_COLOC: "H2_COLOC_CRITERIA_MET",
+    }
+    return mapping[tier]
 
 
 @dataclass(frozen=True)
@@ -383,7 +396,7 @@ class LDBlockInput:
 class RunConfig:
     """Unified frozen configuration covering all 6 stages and GeneSetEngine (hashed into ledger.json)."""
 
-    package_version: str = "1.6.0"
+    package_version: str = "1.7.0"
     bar_increment: int = BAR_INCREMENT
     # Stage 1: weights
     huber_k: float = 1.345
