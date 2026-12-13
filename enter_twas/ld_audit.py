@@ -621,3 +621,78 @@ def read_plink_ld_matrix(
     Rp = Rp / np.outer(dn, dn)
     np.fill_diagonal(Rp, 1.0)
     return Rp, meta
+
+
+@dataclass(frozen=True)
+class LDDecouplingResult:
+    """Matched-SNP-pair cross-ancestry LD decoupling with explicit quarantine tiers."""
+
+    snp_pair: tuple[str, str]
+    r2_eur: float
+    r2_afr: float
+    r2_eas: float
+    decoupling_index: float
+    eps_op: float
+    inverted_ld_flag: bool
+    quarantined: bool
+    classification: str
+
+
+def evaluate_matched_pair_ld_decoupling(
+    *,
+    ld_by_ancestry: dict[str, np.ndarray],
+    snp_ids: Sequence[str],
+    snp_a: str,
+    snp_b: str,
+    eps_op: float = 0.0,
+    is_mhc: bool = False,
+) -> LDDecouplingResult:
+    """Compute apples-to-apples matched-SNP-pair LD decoupling across EUR/AFR/EAS."""
+    try:
+        from enter_core.cross_ancestry.ld_decoupling import (
+            classify_cross_ancestry_ld_decoupling as _core_cls,
+            compute_matched_pair_r2 as _core_r2,
+        )
+        r2_eur = _core_r2(ld_by_ancestry["EUR"], snp_ids, snp_a, snp_b) if "EUR" in ld_by_ancestry else float("nan")
+        r2_afr = _core_r2(ld_by_ancestry["AFR"], snp_ids, snp_a, snp_b) if "AFR" in ld_by_ancestry else float("nan")
+        r2_eas = _core_r2(ld_by_ancestry["EAS"], snp_ids, snp_a, snp_b) if "EAS" in ld_by_ancestry else float("nan")
+        out = _core_cls(
+            snp_pair=(snp_a, snp_b),
+            r2_eur=r2_eur,
+            r2_afr=r2_afr,
+            r2_eas=r2_eas,
+            eps_op=eps_op,
+            is_mhc=is_mhc,
+        )
+        return LDDecouplingResult(
+            snp_pair=out.snp_pair,
+            r2_eur=out.r2_eur,
+            r2_afr=out.r2_afr,
+            r2_eas=out.r2_eas,
+            decoupling_index=out.decoupling_index,
+            eps_op=out.eps_op,
+            inverted_ld_flag=out.inverted_ld_flag,
+            quarantined=out.quarantined,
+            classification=out.classification,
+        )
+    except Exception:  # noqa: BLE001
+        idx = {s: i for i, s in enumerate(snp_ids)}
+        def _pair_r2(anc: str) -> float:
+            if anc not in ld_by_ancestry or snp_a not in idx or snp_b not in idx:
+                return float("nan")
+            v = float(np.asarray(ld_by_ancestry[anc], dtype=np.float64)[idx[snp_a], idx[snp_b]])
+            return float(min(1.0, max(0.0, v * v))) if math.isfinite(v) else float("nan")
+        r2_eur, r2_afr, r2_eas = _pair_r2("EUR"), _pair_r2("AFR"), _pair_r2("EAS")
+        if not (math.isfinite(r2_eur) and math.isfinite(r2_afr)) or r2_eur < 0.05:
+            return LDDecouplingResult((snp_a, snp_b), r2_eur, r2_afr, r2_eas, float("nan"), float(eps_op), False, True, "UNIDENTIFIED_LOW_EUR_LD")
+        dec = round(float(1.0 - r2_afr / r2_eur), 4)
+        inv = bool(r2_afr > r2_eur)
+        if is_mhc and eps_op > 0.50:
+            cls, quar = "MHC_EPS_OP_QUARANTINED", True
+        elif inv:
+            cls, quar = "COMPLEX_HAPLOTYPE_QUARANTINED", True
+        elif dec >= 0.40:
+            cls, quar = "HIGH_AFR_DECOUPLING", False
+        else:
+            cls, quar = "MODERATE_OR_CONCORDANT_LD", False
+        return LDDecouplingResult((snp_a, snp_b), r2_eur, r2_afr, r2_eas, dec, float(eps_op), inv, quar, cls)

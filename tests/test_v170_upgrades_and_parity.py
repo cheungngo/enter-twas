@@ -18,7 +18,7 @@ from enter_twas.types import (
 
 class TestV170UpgradesAndParity(unittest.TestCase):
     def test_version_and_bar_lock(self) -> None:
-        self.assertEqual(enter_twas.__version__, "1.7.0")
+        self.assertEqual(enter_twas.__version__, "1.8.0")
         self.assertEqual(BAR_INCREMENT, 0)
 
     def test_hyprcoloc_pure_null_second_trait_does_not_colocalize(self) -> None:

@@ -442,3 +442,92 @@ def compute_hyprcoloc(
         "candidate_PP": round(float(sp[ti]), 6),
         "bar_increment": BAR_INCREMENT,
     }
+
+
+def stratify_hyprcoloc_anchor_tier(
+    betas_by_trait: dict[str, np.ndarray],
+    ses_by_trait: dict[str, np.ndarray],
+    *,
+    anchor_trait: str,
+    min_coloc_pph4: float = 0.80,
+) -> dict[str, Any]:
+    """Stratify multi-trait HyPrColoc against anchor-disease pairwise PP.H4 (including HDL/LDL/TG)."""
+    try:
+        from enter_core.coloc.hyprcoloc import stratify_hyprcoloc_tier as _core_strat
+        out = _core_strat(betas_by_trait, ses_by_trait, anchor_trait=anchor_trait, min_coloc_pph4=min_coloc_pph4)
+        return {
+            "anchor_trait": out.anchor_trait,
+            "joint_pp": out.joint_pp,
+            "pairwise_pph4": dict(out.pairwise_pph4),
+            "max_anchor_pairwise_pph4": out.max_anchor_pairwise_pph4,
+            "best_secondary_trait": out.best_secondary_trait,
+            "joint_pass": out.joint_pass,
+            "pairwise_anchor_pass": out.pairwise_anchor_pass,
+            "tier": out.tier,
+        }
+    except Exception:  # noqa: BLE001
+        b_a = np.asarray(betas_by_trait[anchor_trait], dtype=np.float64)
+        s_a = np.asarray(ses_by_trait[anchor_trait], dtype=np.float64)
+        pw: dict[str, float] = {}
+        best_t: str | None = None
+        best_v = float("-inf")
+        for t, bt in betas_by_trait.items():
+            if t == anchor_trait:
+                continue
+            res = compute_coloc_abf(b_a, s_a, np.asarray(bt, dtype=np.float64), np.asarray(ses_by_trait[t], dtype=np.float64))
+            pph4 = float(res["pp_h4"]) if isinstance(res, dict) and "pp_h4" in res else float("nan")
+            pw[t] = pph4
+            if math.isfinite(pph4) and pph4 > best_v:
+                best_v = pph4
+                best_t = t
+        pw_pass = math.isfinite(best_v) and best_v >= min_coloc_pph4
+        return {
+            "anchor_trait": anchor_trait,
+            "joint_pp": best_v,
+            "pairwise_pph4": pw,
+            "max_anchor_pairwise_pph4": best_v,
+            "best_secondary_trait": best_t,
+            "joint_pass": pw_pass,
+            "pairwise_anchor_pass": pw_pass,
+            "tier": "H2_CERTIFIED_ANCHOR_TRAIT" if pw_pass else "H1_SUGGESTIVE",
+        }
+
+
+def escalate_locus_to_enter_coloc(
+    *,
+    locus_id: str,
+    betas_by_trait: dict[str, np.ndarray],
+    ses_by_trait: dict[str, np.ndarray],
+    anchor_trait: str,
+    ld_by_ancestry: dict[str, np.ndarray] | None = None,
+    snp_ids: list[str] | None = None,
+    lead_pair: tuple[str, str] | None = None,
+    eps_op: float = 0.0,
+    is_mhc: bool = False,
+    min_coloc_pph4: float = 0.80,
+) -> dict[str, Any]:
+    """Escalate an Enter-TWAS locus directly to enter-coloc>=1.1.0 when installed."""
+    try:
+        from enter_coloc.pipeline import from_enter_twas_locus
+        return from_enter_twas_locus(
+            locus_id=locus_id,
+            betas_by_trait=betas_by_trait,
+            ses_by_trait=ses_by_trait,
+            anchor_trait=anchor_trait,
+            ld_by_ancestry=ld_by_ancestry,
+            snp_ids=snp_ids,
+            lead_pair=lead_pair,
+            eps_op=eps_op,
+            is_mhc=is_mhc,
+            min_coloc_pph4=min_coloc_pph4,
+        )
+    except Exception:  # noqa: BLE001
+        return {
+            "locus_id": locus_id,
+            "enter_core_wired": False,
+            "enter_coloc_available": False,
+            "coloc_stratified": stratify_hyprcoloc_anchor_tier(
+                betas_by_trait, ses_by_trait, anchor_trait=anchor_trait, min_coloc_pph4=min_coloc_pph4
+            ),
+            "ld_decoupling_audit": None,
+        }

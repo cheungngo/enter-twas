@@ -11,6 +11,8 @@ Upgrades for v1.1.0 (S6):
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -227,3 +229,74 @@ class GeneSetEngine:
             for pos, rec_i in enumerate(eval_idx):
                 records[rec_i].q_competitive = float(q_vec[pos])
         return records
+
+
+@dataclass(frozen=True)
+class LOGOOutOfSampleResult:
+    """Out-of-sample leave-one-gene-out (LOGO) polygenic stability record."""
+
+    set_name: str
+    n_discovery: int
+    n_oos: int
+    discovery_min_logo_z: float
+    oos_stouffer_z: float
+    gw_min_logo_z: float
+    tier: str
+
+
+def evaluate_sets_logo_oos(
+    *,
+    gene_z: dict[str, float],
+    gene_sets: dict[str, list[str]],
+    discovery_anchors: set[str],
+    min_logo_z: float = 1.96,
+    min_oos_z: float = 0.0,
+) -> list[LOGOOutOfSampleResult]:
+    """Evaluate discovery-anchor vs. unbiased genome-wide out-of-sample LOGO stability.
+
+    Classifies each gene set into:
+      - ``TIER_A_POLYGENIC_AXIS``: discovery LOGO stable AND OOS Stouffer Z > min_oos_z AND GW min LOGO >= min_logo_z
+      - ``TIER_B_DISCOVERY_ONLY``: GW min LOGO >= min_logo_z OR discovery LOGO stable, but OOS not certified
+      - ``FAIL_NOT_PROMOTED``: collapses under out-of-sample or leave-one-gene-out validation
+    """
+    results: list[LOGOOutOfSampleResult] = []
+    for name, genes in gene_sets.items():
+        present = [g for g in genes if g in gene_z and math.isfinite(float(gene_z[g]))]
+        disc = [g for g in present if g in discovery_anchors]
+        oos = [g for g in present if g not in discovery_anchors]
+
+        def _min_logo(glist: list[str]) -> float:
+            if len(glist) < 2:
+                return float("nan")
+            vals = np.array([float(gene_z[g]) for g in glist], dtype=np.float64)
+            s_all = float(np.sum(vals))
+            denom = math.sqrt(float(len(glist) - 1))
+            return float(min((s_all - float(v)) / denom for v in vals))
+
+        disc_min = _min_logo(disc)
+        gw_min = _min_logo(present)
+        oos_z = float(np.sum([float(gene_z[g]) for g in oos]) / math.sqrt(float(len(oos)))) if oos else float("nan")
+
+        disc_ok = math.isfinite(disc_min) and disc_min >= min_logo_z
+        gw_ok = math.isfinite(gw_min) and gw_min >= min_logo_z
+        oos_ok = math.isfinite(oos_z) and oos_z > min_oos_z
+
+        if disc_ok and gw_ok and oos_ok:
+            tier = "TIER_A_POLYGENIC_AXIS"
+        elif gw_ok or disc_ok:
+            tier = "TIER_B_DISCOVERY_ONLY"
+        else:
+            tier = "FAIL_NOT_PROMOTED"
+
+        results.append(
+            LOGOOutOfSampleResult(
+                set_name=name,
+                n_discovery=len(disc),
+                n_oos=len(oos),
+                discovery_min_logo_z=disc_min,
+                oos_stouffer_z=oos_z,
+                gw_min_logo_z=gw_min,
+                tier=tier,
+            )
+        )
+    return results

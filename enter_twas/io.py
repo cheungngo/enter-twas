@@ -532,3 +532,98 @@ def parse_geo_series_matrix_ap(matrix_bytes: bytes, probe_to_sym: Dict[str, str]
                 if prev is None or abs(t_val) > abs(prev):
                     out[sym] = round(t_val, 5)
     return out
+
+
+def _parse_numeric_or_nan(val: Any) -> float:
+    """Parse a CSV scalar to float without ever coercing MissingSentinel(...) to 0.0."""
+    if val is None:
+        return float("nan")
+    if isinstance(val, str):
+        s = val.strip()
+        if not s or s.lower() in {"na", "nan", "none", "null", "inf", "-inf"} or s.startswith("MissingSentinel("):
+            return float("nan")
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return float("nan")
+    return fv if math.isfinite(fv) else float("nan")
+
+
+def bounded_discover_caches(
+    root: str | Path,
+    patterns: tuple[str, ...] | list[str],
+    *,
+    max_depth: int = 2,
+) -> list[Path]:
+    """FUSE-safe bounded-depth cache discovery (max_depth <= 2; zero os.walk/rglob)."""
+    try:
+        from enter_core.governance.paths import bounded_glob as _core_bglob
+        return _core_bglob(root, list(patterns), max_depth=max_depth)
+    except Exception:  # noqa: BLE001
+        if max_depth < 0 or max_depth > 2:
+            raise ValueError(f"max_depth must be in [0, 2]; got {max_depth}")
+        root_p = Path(root)
+        if not root_p.exists() or not root_p.is_dir():
+            return []
+        prefixes = [""]
+        if max_depth >= 1:
+            prefixes.append("*/")
+        if max_depth >= 2:
+            prefixes.append("*/*/")
+        hits: list[Path] = []
+        seen: set[Path] = set()
+        for pref in prefixes:
+            for pat in patterns:
+                for p in sorted(root_p.glob(f"{pref}{pat}")):
+                    if p.is_file() and p not in seen:
+                        seen.add(p)
+                        hits.append(p)
+        return hits
+
+
+def load_z_enter_twas_matrix(
+    root_dir: str | Path,
+    *,
+    gene_cols: tuple[str, ...] = ("gene_name", "gene", "gene_symbol", "SYMBOL", "hgnc_symbol"),
+    z_cols: tuple[str, ...] = ("zscore", "Z", "z", "TWAS.Z", "Z_score", "z_stat"),
+    min_file_bytes: int = 10,
+    max_depth: int = 2,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Assemble an empirical multi-tissue/multi-trait gene x column Z-matrix from Z_enter_twas/.
+
+    Uses a >10-byte file guard, bounded depth <= 2 scanning, and lossless MissingSentinel parsing.
+    """
+    files = bounded_discover_caches(root_dir, ["*.csv", "*.tsv", "*.txt"], max_depth=max_depth)
+    cols_data: dict[str, dict[str, float]] = {}
+    used_files = 0
+    for fp in files:
+        if fp.stat().st_size <= min_file_bytes:
+            continue
+        sep = "	" if fp.suffix.lower() in {".tsv", ".txt"} else ","
+        try:
+            df = pd.read_csv(fp, sep=sep)
+        except Exception:  # noqa: BLE001
+            continue
+        gcol = next((c for c in gene_cols if c in df.columns), None)
+        zcol = next((c for c in z_cols if c in df.columns), None)
+        if gcol is None or zcol is None:
+            continue
+        col_key = fp.stem
+        gmap: dict[str, float] = {}
+        for g_raw, z_raw in zip(df[gcol].tolist(), df[zcol].tolist()):
+            if g_raw is None:
+                continue
+            g = str(g_raw).strip().upper()
+            if not g:
+                continue
+            zv = _parse_numeric_or_nan(z_raw)
+            if math.isfinite(zv):
+                gmap[g] = zv
+        if gmap:
+            cols_data[col_key] = gmap
+            used_files += 1
+    if not cols_data:
+        return pd.DataFrame(), {"n_files": 0, "n_genes": 0, "n_cols": 0}
+    mat = pd.DataFrame(cols_data)
+    mat.index.name = "gene"
+    return mat, {"n_files": used_files, "n_genes": int(mat.shape[0]), "n_cols": int(mat.shape[1])}

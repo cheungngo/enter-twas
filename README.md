@@ -1,4 +1,4 @@
-# Enter-TWAS (`v1.7.0`)
+# Enter-TWAS (`v1.8.0`)
 
 **Auditable, Zero-Imputation Multi-Omic TWAS Framework**
 
@@ -18,7 +18,7 @@
 | --- | --- | --- | --- |
 | `enter-core` | `0.5.0` | Shared audited kernel (optional extra) | `0` |
 | `cgr-enter` | `5.3.0` | Spatial / meta / governance engines | `0` |
-| `enter-twas` | `1.7.0` | 6-stage multi-omic TWAS & dual-ledger | `0` |
+| `enter-twas` | `1.8.0` | 6-stage multi-omic TWAS & dual-ledger | `0` |
 
 ## What Changed in `v1.4.0`
 
@@ -63,10 +63,18 @@ python3 fixtures/run_public_fixture.py
 
 MIT License. Maintained by **Ngo Cheung**. See `CITATION.cff`, `.zenodo.json`, and `docs/Enter_TWAS_v1.1.0_Manuscript_and_SuppNote.pdf`.
 
-## What Changed in `v1.7.0` (Promoted from Study 086S & 086S-O Notebooks)
+## What Changed in `v1.8.0` (Promoted from Study 086S & 086S-O Notebooks)
 
 - **Allele-Aligned PLINK 1.9 LD Engine & Coupled Kriging (`ld_audit.py`):** Added pure-numpy `read_plink_ld_matrix` with strict `align_allele_sign` (exact, swapped, complement strand flip, zero-coercion mismatch drop), local vs. global `kriging_ld_eps_op_coupled` (`max_{j!=i}|R_ij| >= 0.10`), and `afr_ld_decoupling_index` ($1 - r^2_{\text{AFR}}/r^2_{\text{EUR}}$).
 - **Multi-Ancestry EB SuSiE-RSS & Conditional Block Unmasking (`finemap.py`):** Added `susie_rss_eb_multi_ancestry` (Empirical-Bayes $\sigma_{0,l}^2$ grid search, ELBO convergence, `logBF >= 2.0` null-CS pruning, and Cochran $Q$ cross-ancestry heterogeneity) and `conditional_pathway_drop_block` (single/dual dense-LD block drop + Leave-One-Gene-Out polygenicity jackknife).
 - **Multi-Trait Colocalization (`smr_coloc.py`):** Added `compute_hyprcoloc` (Wakefield log-ABF $K$-trait joint colocalization wired onto `enter-core>=0.5.0` with standalone fallback).
 - **Composite Variant ID, Gandal 2018 & GEO Chronic-AP Parsers (`io.py`):** Added `parse_composite_varid` (`chr1_12345_A_G_b38` / `1:12345:A:G` / `rsID`), `parse_gandal2018_table_s2` (exact Wald $Z = \text{log2FC}/\text{SE}$ across SCZ/BD/ASD/MDD), and `parse_geo_series_matrix_ap` (frontal-cortex-filtered Welch $t$).
-- **Ecosystem Alignment:** Synchronized `package_version = "1.7.0"` with `enter-core>=0.5.0` and `cgr-enter>=5.3.0` (`BAR_INCREMENT = 0`, zero AST guard violations).
+- **Ecosystem Alignment:** Synchronized `package_version = "1.8.0"` with `enter-core>=0.5.0` and `cgr-enter>=5.3.0` (`BAR_INCREMENT = 0`, zero AST guard violations).
+
+
+## What's New in v1.8.0
+
+- **`Z_enter_twas/` Multi-Tissue Matrix Loader & Bounded Discovery (`enter_twas.io`)**: Added `load_z_enter_twas_matrix()` (`>10`-byte guard, lossless `MissingSentinel(...)` parsing) and `bounded_discover_caches(..., max_depth<=2)` prohibiting recursive `os.walk`/`rglob`.
+- **Matched-SNP-Pair Cross-Ancestry LD Decoupling (`enter_twas.ld_audit`)**: Added `LDDecouplingResult` and `evaluate_matched_pair_ld_decoupling()` delegating to `enter-core>=0.6.0` with explicit `HIGH_AFR_DECOUPLING`, `MHC_EPS_OP_QUARANTINED`, and `COMPLEX_HAPLOTYPE_QUARANTINED` flags.
+- **Stratified HyPrColoc & `enter-coloc>=1.1.0` Escalation (`enter_twas.smr_coloc`)**: Added `stratify_hyprcoloc_anchor_tier()` (anchor-disease pairwise `PP.H4` across LDL/HDL/TG alongside joint `PP`) and `escalate_locus_to_enter_coloc()` via optional `pip install enter-twas[coloc]`.
+- **Genome-Wide Out-of-Sample LOGO Engine (`enter_twas.genesets`)**: Added `evaluate_sets_logo_oos()` separating discovery-anchor stability from unbiased out-of-sample MASHR stability (`TIER_A_POLYGENIC_AXIS` vs. `TIER_B_DISCOVERY_ONLY` vs. `FAIL_NOT_PROMOTED`).
