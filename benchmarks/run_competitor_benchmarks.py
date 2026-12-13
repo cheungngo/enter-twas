@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Gate B (v1.1.0): Head-to-Head Competitor-Family Benchmarks under True RSS Noise N(0, R) & Finite-Sample Estimated Weights."""
+"""Gate B (v2.0.0): Internal Ablation Benchmarks under True RSS Noise N(0, R) & Finite-Sample Estimated Weights.
+
+Upgrades for v2.0.0 (TWAS-012, TWAS-013, §35):
+  - Explicitly labeled `benchmark_category: "INTERNAL_ABLATION"` (never misrepresented
+    as external real-package competitor head-to-head benchmarks).
+  - Never falls back to 0.0 when `pip_pairs` is empty; emits `MissingSentinel(NOT_EVALUATED)`
+    instead so missingness cannot look like a perfect Brier score of 0.0.
+  - Reports Clopper-Pearson one-sided 95% upper confidence bound on false-positive rates
+    plus `resolution_rate` and `abstention_rate`.
+"""
 
 from __future__ import annotations
 
@@ -22,9 +31,13 @@ from enter_twas import (
     HuberVoronoiWeightFitter,
     LDBlockInput,
     LedgerTier,
+    MissingReason,
+    MissingSentinel,
     TowerCutJointSuSiE,
+    __version__,
     atomic_write_text,
-    cauchy_acat,
+    compute_resolution_rates,
+    one_sided_upper_bound,
 )
 
 
@@ -80,22 +93,19 @@ def _standard_twas_pvals(z: np.ndarray, R: np.ndarray, W: np.ndarray) -> np.ndar
 def main() -> int:
     t0 = time.perf_counter()
     rng = np.random.default_rng(20260411)
-    out_dir = ROOT / "results" / "gate_b_v110"
+    out_dir = ROOT / "results" / "gate_b_v200"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     p = 20
     R = _ar1(p, 0.75)
     L_chol = np.linalg.cholesky(R + 1e-6 * np.eye(p))
 
-    # Multi-block genome simulation: 8 true gene-causal blocks, 8 SNP-only pleiotropy blocks, 24 pure null blocks
-    # ALL blocks use true RSS noise N(0, R) and finite-sample estimated eQTL weights (N_eQTL=250)
     n_gene_causal, n_snp_only, n_null = 8, 8, 24
     blocks_enter: List[LDBlockInput] = []
     blocks_ols: List[LDBlockInput] = []
     truth_is_causal: Dict[str, bool] = {}
     f_stats: Dict[str, float] = {}
 
-    # 1) Gene-causal blocks (with 5% eQTL outlier contamination to test Huber vs OLS)
     for b in range(n_gene_causal):
         W_true = np.zeros((p, 2))
         W_true[:6, 0] = [0.65, 0.50, 0.40, 0.30, 0.20, 0.10]
@@ -112,7 +122,6 @@ def main() -> int:
         truth_is_causal[g1] = False
         f_stats[g0] = f_stats[g1] = 28.0
 
-    # 2) SNP-only pleiotropy blocks (causal SNP 0, no causal gene)
     for b in range(n_snp_only):
         W_true = np.zeros((p, 2))
         W_true[0:5, 0] = [0.55, 0.45, 0.35, 0.25, 0.15]
@@ -127,7 +136,6 @@ def main() -> int:
         truth_is_causal[g1] = False
         f_stats[g0] = f_stats[g1] = 28.0
 
-    # 3) Pure null blocks
     for b in range(n_null):
         W_true = np.zeros((p, 2))
         W_true[:5, 0] = [0.5, 0.4, 0.3, 0.2, 0.1]
@@ -142,22 +150,30 @@ def main() -> int:
         truth_is_causal[g1] = False
         f_stats[g0] = f_stats[g1] = 28.0
 
+    n_non_causal = sum(1 for v in truth_is_causal.values() if not v)
+
     def _score_calls(called_genes: set) -> Dict[str, Any]:
         tp = sum(1 for g in called_genes if truth_is_causal.get(g, False))
         fp = sum(1 for g in called_genes if not truth_is_causal.get(g, False))
         fn = sum(1 for g, is_c in truth_is_causal.items() if is_c and g not in called_genes)
         fdr = fp / max(tp + fp, 1)
         power = tp / max(tp + fn, 1)
-        return {"tp": tp, "fp": fp, "fn": fn, "power": round(power, 4), "fdr": round(fdr, 4)}
+        fpr_upper_95 = one_sided_upper_bound(n_non_causal, fp, alpha=0.05)
+        return {
+            "tp": tp,
+            "fp": fp,
+            "fn": fn,
+            "power": round(power, 4),
+            "fdr": round(fdr, 4),
+            "fpr_one_sided_upper_95": round(fpr_upper_95, 4),
+        }
 
-    # Method 1: Enter-TWAS v1.1.0 (Full pipeline H2_FINEMAPPED / H2_FINEMAP_COLOC)
     out_et = EnterTWASPipeline().run(blocks=blocks_enter, gene_f_stats=f_stats)
     called_et = {
         r.gene_id for r in out_et.ledger_records
         if r.tier in (LedgerTier.H2_FINEMAPPED, LedgerTier.H2_FINEMAP_COLOC)
     }
 
-    # Method 2: Joint Gene+SNP Fine-Mapping with OLS/Ridge weights (cTWAS-style family proxy, no Huber)
     fm_ctwas = TowerCutJointSuSiE(use_group_prior_em=True)
     res_ctwas = fm_ctwas.run_genome_wide(blocks_ols)
     called_ctwas = {
@@ -165,7 +181,6 @@ def main() -> int:
         if isinstance(pip, float) and pip >= 0.80
     }
 
-    # Method 3: Gene-only SuSiE-style / Marginal TWAS + BH (PrediXcan/FUSION family proxy)
     all_p_marg = []
     all_g_marg = []
     for blk in blocks_ols:
@@ -179,20 +194,24 @@ def main() -> int:
     q_m = np.empty_like(p_arr)
     q_m[ord_i] = q_r
     called_marginal = {g for g, qv in zip(all_g_marg, q_m) if qv <= 0.05}
-
-    # Method 4: Unadjusted Marginal TWAS (Bonferroni on genes only, ignoring SNP pleiotropy)
     called_bonf = {g for g, pv in zip(all_g_marg, p_arr) if pv <= 0.05 / len(p_arr)}
 
-    # Calibration check: Brier score of Enter-TWAS PIPs on fitted blocks
+    # TWAS-012: never coerce empty pip_pairs to 0.0 (which looks like a perfect Brier score)
     pip_pairs = [
         (float(r.pip), 1.0 if truth_is_causal[r.gene_id] else 0.0)
         for r in out_et.ledger_records if isinstance(r.pip, float)
     ]
-    brier = float(np.mean([(p_i - y_i) ** 2 for p_i, y_i in pip_pairs])) if pip_pairs else 0.0
+    if pip_pairs:
+        brier_out: Any = round(float(np.mean([(p_i - y_i) ** 2 for p_i, y_i in pip_pairs])), 4)
+    else:
+        brier_out = MissingSentinel(MissingReason.NOT_EVALUATED, "No eligible posterior-truth pairs").to_dict()
+
+    resolution = compute_resolution_rates(out_et.ledger_records)
 
     summary = {
-        "gate": "Gate_B_Competitor_Family_Benchmarks",
-        "version": "1.1.0",
+        "gate": "Gate_B_Internal_Ablation_Benchmarks",
+        "benchmark_category": "INTERNAL_ABLATION",
+        "version": __version__,
         "bar_increment": BAR_INCREMENT,
         "design": (
             f"{n_gene_causal} gene-causal blocks (5% eQTL outliers) + "
@@ -200,12 +219,13 @@ def main() -> int:
             "true correlated RSS noise N(0, R) and finite-sample estimated eQTL weights (N_eQTL=250)"
         ),
         "methods": {
-            "Enter_TWAS_v1.1.0_H2": _score_calls(called_et),
-            "cTWAS_style_OLS_JointSuSiE_PIP80": _score_calls(called_ctwas),
-            "Marginal_TWAS_BH05": _score_calls(called_marginal),
-            "Marginal_TWAS_Bonferroni": _score_calls(called_bonf),
+            f"Enter_TWAS_v{__version__}_H2": _score_calls(called_et),
+            "Internal_Ablation_OLS_JointSuSiE_PIP80": _score_calls(called_ctwas),
+            "Internal_Ablation_Marginal_TWAS_BH05": _score_calls(called_marginal),
+            "Internal_Ablation_Marginal_TWAS_Bonferroni": _score_calls(called_bonf),
         },
-        "enter_twas_fitted_pip_brier": round(brier, 4),
+        "enter_twas_fitted_pip_brier": brier_out,
+        "resolution_metrics": resolution,
         "elapsed_sec": round(time.perf_counter() - t0, 2),
     }
 
@@ -216,9 +236,9 @@ def main() -> int:
         out_dir / "gate_b_manifest.json",
         json.dumps({"files": {out_json.name: {"sha256": sha, "bytes": out_json.stat().st_size}}}, indent=2),
     )
-    print(f"[Gate B v1.1.0] Complete in {summary['elapsed_sec']}s -> {out_json} (SHA256={sha[:16]}...)")
+    print(f"[Gate B v{__version__} INTERNAL_ABLATION] Complete in {summary['elapsed_sec']}s -> {out_json} (SHA256={sha[:16]}...)")
     for m, sc in summary["methods"].items():
-        print(f"  {m:34s}: power={sc['power']:.3f} | FDR={sc['fdr']:.3f} (TP={sc['tp']}, FP={sc['fp']})")
+        print(f"  {m:42s}: power={sc['power']:.3f} | FDR={sc['fdr']:.3f} | FPR_U95={sc['fpr_one_sided_upper_95']:.3f} (TP={sc['tp']}, FP={sc['fp']})")
     return 0
 
 

@@ -41,7 +41,7 @@ def _pack_snp(genos: list[int]) -> bytes:
 
 class TestEnterTwasV160(unittest.TestCase):
     def test_version_and_ast_clean(self) -> None:
-        self.assertEqual(enter_twas.__version__, "1.8.0")
+        self.assertEqual(enter_twas.__version__, "2.0.0")
         self.assertEqual(BAR_INCREMENT, 0)
         vs = audit_package_ast(Path(enter_twas.__file__).resolve().parent)
         self.assertEqual(vs, [], f"AST violations: {vs}")

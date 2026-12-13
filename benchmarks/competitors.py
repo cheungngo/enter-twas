@@ -106,8 +106,8 @@ class OTTERSReference:
 
     def fit_summary(self, z_eqtl: np.ndarray, R_ld: np.ndarray, n_eqtl: int = 500) -> np.ndarray:
         p = len(z_eqtl)
-        beta_marg = np.nan_to_num(z_eqtl, nan=0.0) / np.sqrt(float(n_eqtl))
-        R_clean = np.nan_to_num(R_ld, nan=0.0)
+        beta_marg = np.nan_to_num(z_eqtl, nan=0.0) / np.sqrt(float(n_eqtl))  # enter: allow-zero-fill reason=naive_competitor_baseline
+        R_clean = np.nan_to_num(R_ld, nan=0.0)  # enter: allow-zero-fill reason=naive_competitor_baseline
         w_ridge = np.linalg.solve(R_clean + 0.5 * np.eye(p), beta_marg)
         thresh = np.percentile(np.abs(z_eqtl), 70.0)
         w_pt = np.where(np.abs(z_eqtl) >= thresh, beta_marg, 0.0)
