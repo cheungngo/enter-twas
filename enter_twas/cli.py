@@ -1,16 +1,24 @@
-"""Enter-TWAS v1.1.0 CLI: demo (true RSS noise), simulate (true R noise + optional finite-sample weights), verify-ledger (no assert)."""
+"""Enter-TWAS v2.0.0 CLI: demo, simulate, verify-ledger, lint-ast, doctor, plan, report, compare, audit (§40)."""
 
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
+import platform
+import sys
 from pathlib import Path
 from typing import Dict
 
 import numpy as np
 
 from . import __version__
-from .ledger import DualLedgerExporter
+from .finemap import plan_resources
+from .governance import (
+    EVIDENCE_POLICIES,
+    verify_evidence_lattice_exhaustive,
+)
+from .ledger import DualLedgerExporter, compare_ledgers, render_html_report
 from .pipeline import EnterTWASPipeline
 from .types import (
     BAR_INCREMENT,
@@ -29,12 +37,11 @@ def _make_ar1_ld(p: int, rho: float = 0.75) -> np.ndarray:
 
 
 def run_demo(out_dir: str, seed: int = 2026) -> int:
-    """Deterministic demo using true correlated RSS noise N(0, R) (D6 fix: no R*0.15 or *0.4 scaling)."""
+    """Deterministic demo using true correlated RSS noise N(0, R)."""
     rng = np.random.default_rng(seed)
     p = 20
     R = _make_ar1_ld(p, 0.75)
 
-    # Block 1: Causal gene G_CAUSAL + bystander G_BYSTANDER
     W1 = np.zeros((p, 2), dtype=float)
     W1[:6, 0] = [0.65, 0.50, 0.40, 0.30, 0.20, 0.10]
     W1[12:18, 1] = [0.55, 0.45, 0.35, 0.25, 0.15, 0.10]
@@ -42,7 +49,6 @@ def run_demo(out_dir: str, seed: int = 2026) -> int:
     z1 = R @ (W1[:, 0] * 7.5) + rng.multivariate_normal(np.zeros(p), R)
     blk1 = LDBlockInput("DEMO_BLK1_CAUSAL", z1, R, W1, ["G_CAUSAL", "G_BYSTANDER"], ld_alt_panel=R, n_ref=500)
 
-    # Block 2: Pure null block (true correlated RSS noise N(0, R), no artificial 0.4 damping)
     W2 = np.zeros((p, 2), dtype=float)
     W2[:6, 0] = [0.5, 0.4, 0.3, 0.2, 0.1, 0.1]
     W2[10:16, 1] = [0.5, 0.4, 0.3, 0.2, 0.1, 0.1]
@@ -69,7 +75,7 @@ def run_demo(out_dir: str, seed: int = 2026) -> int:
         },
         gene_sets={"DEMO_PATHWAY": ["G_CAUSAL", "G_BYSTANDER"]},
         output_dir=out_dir,
-        study_name="Enter-TWAS-v1.4.0-Demo",
+        study_name=f"Enter-TWAS-v{__version__}-Demo",
     )
     print(f"[enter-twas v{__version__} demo] Audited {len(out.ledger_records)} genes -> {out_dir}")
     for k, v in out.exported_files.items():
@@ -78,7 +84,7 @@ def run_demo(out_dir: str, seed: int = 2026) -> int:
 
 
 def run_simulate(mode: str, n_rep: int = 40, seed: int = 2026, estimated_weights: bool = False) -> int:
-    """Calibration simulation harness using true RSS noise covariance R (D6 fix)."""
+    """Calibration simulation harness using true RSS noise covariance R."""
     rng = np.random.default_rng(seed)
     p = 20
     R = _make_ar1_ld(p, 0.75)
@@ -87,7 +93,6 @@ def run_simulate(mode: str, n_rep: int = 40, seed: int = 2026, estimated_weights
     def _maybe_est_weights(W_true: np.ndarray, n_eqtl: int = 400) -> np.ndarray:
         if not estimated_weights:
             return W_true
-        # Simulate finite-sample eQTL weight estimation noise
         W_hat = np.zeros_like(W_true)
         L_chol = np.linalg.cholesky(R + 1e-6 * np.eye(p))
         for j in range(W_true.shape[1]):
@@ -126,7 +131,6 @@ def run_simulate(mode: str, n_rep: int = 40, seed: int = 2026, estimated_weights
             W[0:5, 0] = [0.5, 0.4, 0.3, 0.2, 0.1]
             W[10:15, 1] = [0.5, 0.4, 0.3, 0.2, 0.1]
             W_use = _maybe_est_weights(W)
-            # True RSS noise N(0, R) (not R * 0.15!)
             z = R[:, 0] * 8.0 + rng.multivariate_normal(np.zeros(p), R)
             blk = LDBlockInput(f"SNP_{b}", z, R, W_use, ["G_TAG", "G_NULL"], ld_alt_panel=R, n_ref=500)
             res = pipe.finemapper.run_genome_wide([blk])[0]
@@ -136,7 +140,6 @@ def run_simulate(mode: str, n_rep: int = 40, seed: int = 2026, estimated_weights
         print(f"[simulate --mode snp-only] Spurious gene PIP>=0.80: {spurious_gene}/{n_rep} ({spurious_gene/n_rep:.1%})")
         return 0
 
-    # gene-causal
     hits = 0
     for b in range(n_rep):
         W = np.zeros((p, 2), dtype=float)
@@ -144,7 +147,6 @@ def run_simulate(mode: str, n_rep: int = 40, seed: int = 2026, estimated_weights
         W[12:18, 1] = [0.5, 0.4, 0.3, 0.2, 0.1, 0.1]
         W[:, 0] /= np.sqrt(float(W[:, 0] @ R @ W[:, 0]))
         W_use = _maybe_est_weights(W)
-        # True RSS noise N(0, R) (not R * 0.20!)
         z = R @ (W[:, 0] * 7.5) + rng.multivariate_normal(np.zeros(p), R)
         blk = LDBlockInput(f"GENE_{b}", z, R, W_use, ["G_CAUSAL", "G_NULL"], ld_alt_panel=R, n_ref=500)
         res = pipe.finemapper.run_genome_wide([blk])[0]
@@ -156,7 +158,7 @@ def run_simulate(mode: str, n_rep: int = 40, seed: int = 2026, estimated_weights
 
 
 def run_verify_ledger(ledger_dir: str) -> int:
-    """G1 fix: Verify SHA256 manifest and BAR_INCREMENT==0 using explicit checks (never assert; safe under python -O)."""
+    """Verify SHA256 manifest and BAR_INCREMENT==0 using explicit checks (safe under python -O)."""
     d = Path(ledger_dir)
     manifest_path = d / "cache_manifest.json"
     ledger_path = d / "ledger.json"
@@ -192,7 +194,6 @@ def run_verify_ledger(ledger_dir: str) -> int:
             continue
         fp = d / fname
         if not fp.exists():
-            # External inputs recorded under external/<name> are not in output dir; only fail on missing OUTPUT/local files
             if info.get("role", "OUTPUT") == "OUTPUT":
                 print(f"[verify-ledger] FAILED: manifest output file missing: {fname}")
                 return 1
@@ -205,7 +206,6 @@ def run_verify_ledger(ledger_dir: str) -> int:
 
     print(f"[verify-ledger] PASSED ({n_verified} SHA256 hashes verified, BAR_INCREMENT=0).")
     return 0
-
 
 
 def run_lint_ast(target: str) -> int:
@@ -240,6 +240,84 @@ def run_lint_ast(target: str) -> int:
     return 0
 
 
+def run_doctor(as_json: bool = False) -> int:
+    """Inspect installation health, optional backends, policies, and invariant status (§40)."""
+    from ._compat import ENTER_CORE_VERSION, ENTER_CORE_WIRED
+
+    optional_backends: Dict[str, str] = {}
+    for mod_name in ("enter_core", "enter_coloc", "pytest"):
+        try:
+            mod = importlib.import_module(mod_name)
+            optional_backends[mod_name] = str(getattr(mod, "__version__", "installed"))
+        except ModuleNotFoundError:
+            optional_backends[mod_name] = "NOT_INSTALLED"
+
+    info = {
+        "enter_twas_version": __version__,
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "bar_increment": BAR_INCREMENT,
+        "enter_core_wired": ENTER_CORE_WIRED,
+        "enter_core_version": ENTER_CORE_VERSION,
+        "optional_backends": optional_backends,
+        "evidence_policies": sorted(EVIDENCE_POLICIES.keys()),
+        "numpy": np.__version__,
+    }
+    if as_json:
+        print(json.dumps(info, indent=2, sort_keys=True))
+    else:
+        print(f"[doctor] enter-twas v{__version__} | Python {info['python']} | BAR_INCREMENT={BAR_INCREMENT}")
+        print(f"  enter-core wired : {ENTER_CORE_WIRED} ({ENTER_CORE_VERSION})")
+        print(f"  optional backends: {optional_backends}")
+        print(f"  evidence policies: {', '.join(info['evidence_policies'])}")
+    return 0
+
+
+def run_plan(n_snps: int, n_genes: int, n_blocks: int, ram_mb: float) -> int:
+    """Estimate memory & runtime budget and choose dense vs implicit matvec mode (§29, §40)."""
+    from .types import ResourcePlan
+
+    m_joint = int(n_snps) + int(n_genes)
+    dense_bytes = m_joint * m_joint * 8 * 2
+    budget_bytes = int(float(ram_mb) * 1024 * 1024)
+    use_implicit = dense_bytes > budget_bytes
+    est_peak_bytes = (int(n_snps) * int(n_genes) * 8 * 4) if use_implicit else dense_bytes
+    rp = ResourcePlan(
+        n_blocks=int(n_blocks),
+        n_features=int(m_joint),
+        estimated_peak_memory_bytes=int(est_peak_bytes),
+        worker_count=1,
+        memory_budget_bytes=budget_bytes,
+        execution_mode="implicit_matvec" if use_implicit else "dense",
+        checkpoint_interval=max(1, int(n_blocks) // 10),
+        approximate_computation=False,
+    )
+    from dataclasses import asdict
+    print(json.dumps(asdict(rp), indent=2, sort_keys=True))
+    return 0
+
+
+def run_report(ledger_json_path: str, out_html_path: str) -> int:
+    """Render a static standalone HTML report (Panels A-H) from ledger.json (§31, §40)."""
+    out = render_html_report(Path(ledger_json_path), Path(out_html_path))
+    print(f"[report] Wrote HTML report -> {out}")
+    return 0
+
+
+def run_compare(ledger_a: str, ledger_b: str) -> int:
+    """Compare two ledger.json outputs for tier/PIP/policy diffs (§31, §40)."""
+    diff = compare_ledgers(Path(ledger_a), Path(ledger_b))
+    print(json.dumps(diff, indent=2, sort_keys=True))
+    return 0
+
+
+def run_audit() -> int:
+    """Run exhaustive 2^12 = 4,096-state evidence lattice verification + BAR_INCREMENT check (§36, §40)."""
+    res = verify_evidence_lattice_exhaustive()
+    print(json.dumps(res, indent=2, sort_keys=True))
+    return 0 if res.get("passed") and BAR_INCREMENT == 0 else 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="enter-twas", description=f"Enter-TWAS v{__version__} CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -260,6 +338,25 @@ def main() -> int:
     p_lint = sub.add_parser("lint-ast", help="Scan Python source tree for silent zero-imputation patterns")
     p_lint.add_argument("target", nargs="?", default="enter_twas", help="Directory or file to lint")
 
+    p_doc = sub.add_parser("doctor", help="Inspect installation health, optional backends, and evidence policies")
+    p_doc.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+
+    p_plan = sub.add_parser("plan", help="Estimate memory/runtime budget and recommend dense vs implicit matvec")
+    p_plan.add_argument("--n-snps", type=int, required=True, help="SNPs per LD block")
+    p_plan.add_argument("--n-genes", type=int, required=True, help="Genes per LD block")
+    p_plan.add_argument("--n-blocks", type=int, default=1, help="Number of LD blocks")
+    p_plan.add_argument("--ram-mb", type=float, default=8192.0, help="Available RAM in MB")
+
+    p_rep = sub.add_parser("report", help="Render standalone HTML audit report from ledger.json")
+    p_rep.add_argument("ledger_json", help="Path to ledger.json")
+    p_rep.add_argument("--out", required=True, help="Output HTML path")
+
+    p_cmp = sub.add_parser("compare", help="Diff two ledger.json files for tier/PIP/policy regressions")
+    p_cmp.add_argument("ledger_a", help="Baseline ledger.json")
+    p_cmp.add_argument("ledger_b", help="Candidate ledger.json")
+
+    sub.add_parser("audit", help="Run exhaustive 2^12=4,096 evidence lattice invariant verification")
+
     args = ap.parse_args()
     if args.cmd == "demo":
         return run_demo(args.out, seed=args.seed)
@@ -269,6 +366,16 @@ def main() -> int:
         return run_verify_ledger(args.dir)
     if args.cmd == "lint-ast":
         return run_lint_ast(args.target)
+    if args.cmd == "doctor":
+        return run_doctor(as_json=args.as_json)
+    if args.cmd == "plan":
+        return run_plan(args.n_snps, args.n_genes, args.n_blocks, args.ram_mb)
+    if args.cmd == "report":
+        return run_report(args.ledger_json, args.out)
+    if args.cmd == "compare":
+        return run_compare(args.ledger_a, args.ledger_b)
+    if args.cmd == "audit":
+        return run_audit()
     return 1
 
 

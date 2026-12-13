@@ -21,7 +21,7 @@ import numpy as np
 from scipy.stats import norm
 
 from .ld_audit import FramePerturbLDMonitor, cauchy_acat, liji_effective_tests, twas_ld_sensitivity
-from .types import BAR_INCREMENT, DocumentaryRubric, LDBlockInput, MaybeFloat, MissingReason, MissingSentinel
+from .types import BAR_INCREMENT, DocumentaryRubric, LDBlockInput, MaybeFloat, MissingReason, MissingSentinel, ResourcePlan
 
 
 def _bh_adjust(pvals: np.ndarray, alpha: float) -> Tuple[np.ndarray, np.ndarray]:
@@ -47,6 +47,96 @@ class CredibleSet:
     gene_members: List[str]
     posterior_mass: float
     purity_min_abs_r: float
+
+
+@dataclass(frozen=True)
+class RejectedCredibleSet:
+    """Retained diagnostic record for a credible set rejected by purity or coverage (§12.3)."""
+
+    effect_id: int
+    feature_names: List[str]
+    posterior_mass: float
+    purity_min_abs_r: float
+    reason: str
+    eligible_for_evidence: bool = False
+
+
+@dataclass(frozen=True)
+class JointDesignAudit:
+    """Structural rank-deficiency & regularization audit for R_joint = A^T R A (TWAS-017, §9)."""
+
+    n_snps: int
+    n_genes: int
+    joint_dimension: int
+    numerical_rank: int
+    structural_rank_upper_bound: int
+    minimum_eigenvalue_before: float
+    minimum_eigenvalue_after: float
+    ridge_applied: float
+    relative_matrix_change: float
+    identifiability_status: str  # "NUMERICALLY_STABILIZED" or "STATISTICALLY_IDENTIFIABLE"
+
+
+@dataclass(frozen=True)
+class GeneSNPAmbiguityReport:
+    """Gene-versus-SNP posterior allocation and ambiguity diagnostics (§9.4)."""
+
+    gene_posterior_mass: float
+    snp_posterior_mass: float
+    max_gene_pip: MaybeFloat
+    max_snp_pip: MaybeFloat
+    max_gene_snp_abs_corr: MaybeFloat
+    interpretation: str
+
+
+@dataclass(frozen=True)
+class GroupPriorFit:
+    """Empirical-Bayes group-prior convergence & estimation scope record (TWAS-016, §10)."""
+
+    pi_gene: float
+    pi_snp: float
+    n_training_blocks: int
+    n_screened_blocks: int
+    iterations: int
+    converged: bool
+    objective_trace: Tuple[float, ...]
+    initialization: str
+    estimation_scope: str
+
+
+def joint_matvec(W_norm: np.ndarray, R: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Matrix-free product R_joint @ v = A^T (R (A v)) where A = [W_norm, I] (§29.4)."""
+    n_genes = W_norm.shape[1]
+    Av = (W_norm @ v[:n_genes]) + v[n_genes:] if n_genes > 0 else v
+    RAv = R @ Av
+    if n_genes == 0:
+        return RAv
+    return np.concatenate([W_norm.T @ RAv, RAv])
+
+
+def plan_resources(
+    blocks: Sequence[LDBlockInput],
+    memory_budget_bytes: int = 4 * 1024 ** 3,
+    worker_count: int = 1,
+) -> ResourcePlan:
+    """Estimate peak dense FP64 memory (8 * (p+g)^2 bytes per block) and select execution mode (§29.3)."""
+    n_blocks = len(blocks)
+    n_features = sum(len(b.z_gwas) + len(b.gene_ids) for b in blocks)
+    max_dim = max((len(b.z_gwas) + len(b.gene_ids) for b in blocks), default=0)
+    # 4x factor for eigendecomposition and intermediate copies
+    peak_per_block = 4 * 8 * (max_dim ** 2)
+    est_peak = peak_per_block * max(1, min(worker_count, max(n_blocks, 1)))
+    mode = "in_memory_batch" if est_peak <= memory_budget_bytes else "bounded_streaming_blocks"
+    return ResourcePlan(
+        n_blocks=n_blocks,
+        n_features=n_features,
+        estimated_peak_memory_bytes=int(est_peak),
+        worker_count=max(1, int(worker_count)),
+        memory_budget_bytes=int(memory_budget_bytes),
+        execution_mode=mode,
+        checkpoint_interval=max(1, min(50, max(n_blocks // 4, 1))),
+        approximate_computation=False,
+    )
 
 
 @dataclass
@@ -89,6 +179,10 @@ class BlockFineMapResult:
         default_factory=lambda: MissingSentinel(MissingReason.NOT_EVALUATED, "not evaluated")
     )
     ld_kriging_outliers: List[int] = field(default_factory=list)
+    joint_design_audit: Optional[JointDesignAudit] = None
+    ambiguity_report: Optional[GeneSNPAmbiguityReport] = None
+    group_prior_fit: Optional[GroupPriorFit] = None
+    rejected_credible_sets: List[RejectedCredibleSet] = field(default_factory=list)
 
     @property
     def sigma_inf_sq(self) -> float:
@@ -304,11 +398,14 @@ class TowerCutJointSuSiE:
         R_joint: np.ndarray,
         gene_ids: Sequence[str],
         n_snps: int,
-    ) -> List[CredibleSet]:
-        """Extract purity-filtered credible sets (coverage + min |r| purity, no arbitrary size cap)."""
+        snp_ids: Optional[Sequence[str]] = None,
+    ) -> Tuple[List[CredibleSet], List[RejectedCredibleSet]]:
+        """Extract purity-filtered credible sets preserving canonical variant IDs and retaining rejected CS (§12)."""
         n_genes = len(gene_ids)
-        names = list(gene_ids) + [f"SNP_{i}" for i in range(n_snps)]
+        snp_labels = list(snp_ids) if (snp_ids is not None and len(snp_ids) == n_snps) else [f"SNP_{i}" for i in range(n_snps)]
+        names = list(gene_ids) + snp_labels
         cs_list: List[CredibleSet] = []
+        rejected_list: List[RejectedCredibleSet] = []
         seen_sets = set()
         for l in range(alpha.shape[0]):
             row = alpha[l]
@@ -321,21 +418,31 @@ class TowerCutJointSuSiE:
             post_mass = float(np.sum(row[members]))
             sub_R = np.abs(R_joint[np.ix_(members, members)])
             purity = float(np.min(sub_R)) if sub_R.size > 0 else 0.0
+            feat_names = [names[i] for i in members]
             if purity < self.cs_min_purity:
+                rejected_list.append(
+                    RejectedCredibleSet(
+                        effect_id=l + 1,
+                        feature_names=feat_names,
+                        posterior_mass=post_mass,
+                        purity_min_abs_r=purity,
+                        reason="LOW_PURITY",
+                        eligible_for_evidence=False,
+                    )
+                )
                 continue
             key = tuple(sorted(int(i) for i in members))
             if key in seen_sets:
                 continue
             seen_sets.add(key)
-            feat_names = [names[i] for i in members]
             g_members = [names[i] for i in members if i < n_genes]
             cs_list.append(CredibleSet(len(cs_list) + 1, feat_names, g_members, post_mass, purity))
-        return cs_list
+        return cs_list, rejected_list
 
     def _prepare_block_joint(
         self, blk: LDBlockInput, eigvals_ref: np.ndarray
-    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, object]:
-        """Run LD audit and build joint (gene + SNP) Z-vector and correlation matrix."""
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, object, JointDesignAudit]:
+        """Run LD audit, exclude failed/missing genes at matrix level (TWAS-006), and audit rank deficiency (TWAS-017)."""
         comp_ld = blk.get_comparator_ld()
         ld_audit = self.ld_monitor.audit_and_shrink_ld(
             blk.get_ld_ref(),
@@ -347,27 +454,60 @@ class TowerCutJointSuSiE:
         R_s = ld_audit.ld_shrunk
         z_gwas = np.asarray(blk.z_gwas, dtype=float).copy()
         W = np.asarray(blk.grex_weights, dtype=float)
-        n_snps, n_genes = W.shape
-        W_norm = np.zeros_like(W)
-        valid_mask = np.ones(n_genes, dtype=bool)
-        for j in range(n_genes):
+        n_snps, n_genes_all = W.shape
+        valid_mask = np.ones(n_genes_all, dtype=bool)
+        if blk.fitted_gene_mask is not None and len(blk.fitted_gene_mask) == n_genes_all:
+            valid_mask &= np.asarray(blk.fitted_gene_mask, dtype=bool)
+
+        W_valid_cols: List[np.ndarray] = []
+        for j in range(n_genes_all):
+            if not valid_mask[j]:
+                continue
             quad = float(W[:, j] @ R_s @ W[:, j])
             if quad <= 1e-12:
                 valid_mask[j] = False
             else:
-                W_norm[:, j] = W[:, j] / float(np.sqrt(quad))
+                W_valid_cols.append(W[:, j] / float(np.sqrt(quad)))
 
-        z_genes_fm = W_norm.T @ z_gwas
-        R_gg = W_norm.T @ R_s @ W_norm
-        R_gs = W_norm.T @ R_s
-        R_joint = np.block([[R_gg, R_gs], [R_gs.T, R_s]])
-        R_joint = 0.5 * (R_joint + R_joint.T)
-        e_min = float(np.min(np.linalg.eigvalsh(R_joint)))
-        if e_min < 1e-3:
-            R_joint = R_joint + (abs(e_min) + 1e-3) * np.eye(R_joint.shape[0])
+        n_genes = len(W_valid_cols)
+        if n_genes > 0:
+            W_norm = np.column_stack(W_valid_cols)
+            z_genes_fm = W_norm.T @ z_gwas
+            R_gg = W_norm.T @ R_s @ W_norm
+            R_gs = W_norm.T @ R_s
+            R_joint_raw = np.block([[R_gg, R_gs], [R_gs.T, R_s]])
+        else:
+            z_genes_fm = np.zeros(0, dtype=float)
+            R_joint_raw = R_s.copy()
+
+        R_joint_raw = 0.5 * (R_joint_raw + R_joint_raw.T)
+        eigs_before = np.linalg.eigvalsh(R_joint_raw)
+        e_min_before = float(eigs_before[0]) if eigs_before.size else 0.0
+        num_rank = int(np.sum(eigs_before > 1e-8))
+        ridge_applied = 0.0
+        R_joint = R_joint_raw.copy()
+        if e_min_before < 1e-3:
+            ridge_applied = float(abs(e_min_before) + 1e-3)
+            R_joint = R_joint + ridge_applied * np.eye(R_joint.shape[0])
             d_inv = 1.0 / np.sqrt(np.maximum(np.diag(R_joint), 1e-12))
             R_joint = (R_joint * d_inv[:, None]) * d_inv[None, :]
             np.fill_diagonal(R_joint, 1.0)
+        e_min_after = float(np.min(np.linalg.eigvalsh(R_joint))) if R_joint.size else 0.0
+        norm_raw = float(np.linalg.norm(R_joint_raw, ord="fro"))
+        rel_change = float(np.linalg.norm(R_joint - R_joint_raw, ord="fro") / max(norm_raw, 1e-12))
+        ident_status = "NUMERICALLY_STABILIZED" if n_genes > 0 else "STATISTICALLY_IDENTIFIABLE"
+        design_audit = JointDesignAudit(
+            n_snps=n_snps,
+            n_genes=n_genes,
+            joint_dimension=int(n_snps + n_genes),
+            numerical_rank=num_rank,
+            structural_rank_upper_bound=int(n_snps),
+            minimum_eigenvalue_before=e_min_before,
+            minimum_eigenvalue_after=e_min_after,
+            ridge_applied=ridge_applied,
+            relative_matrix_change=rel_change,
+            identifiability_status=ident_status,
+        )
 
         z_joint = np.concatenate([z_genes_fm, z_gwas])
         prior_vars = np.concatenate([
@@ -382,7 +522,7 @@ class TowerCutJointSuSiE:
                 ld_infl = float(min(5.0, max(0.50, 0.25 * float(ld_audit.kriging_mismatch))))
             else:
                 ld_infl = 0.50
-        return z_joint, R_joint, prior_vars, valid_mask, ld_infl, ld_audit
+        return z_joint, R_joint, prior_vars, valid_mask, ld_infl, ld_audit, design_audit
 
     def run_genome_wide(self, blocks: Sequence[LDBlockInput]) -> List[BlockFineMapResult]:
         """Execute BH Level-1 screen, unshrunk TWAS Z, optional genome-wide group-prior EM, and EB SuSiE-RSS."""
@@ -421,40 +561,62 @@ class TowerCutJointSuSiE:
 
         alpha2_sel = self.alpha_level2 * (max(n_survived, 1) / L_total)
 
-        # Prepare surviving blocks for optional genome-wide Empirical-Bayes group-prior EM
-        prepared: Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, object]] = {}
+        # Prepare surviving blocks for optional Empirical-Bayes group-prior heuristic
+        prepared: Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, object, JointDesignAudit]] = {}
         for idx_b, (blk, _, _, _, eigvals) in enumerate(screen_meta):
             if surv_mask[idx_b]:
                 prepared[idx_b] = self._prepare_block_joint(blk, eigvals)
 
-        # Estimate genome-wide group prior probabilities (pi_gene, pi_snp) across surviving blocks
+        # TWAS-016: Convergence-checked group-prior estimation over valid (non-missing) features only
         pi_gene_est: Optional[float] = None
         pi_snp_est: Optional[float] = None
+        group_prior_fit: Optional[GroupPriorFit] = None
         if self.use_group_prior_em and len(prepared) >= 2:
-            tot_genes = sum(len(screen_meta[ib][0].gene_ids) for ib in prepared)
+            tot_genes = sum(int(np.sum(prepared[ib][3])) for ib in prepared)
             tot_snps = sum(len(screen_meta[ib][0].z_gwas) for ib in prepared)
-            # Symmetric initial prior per feature
             m_avg = max(float(tot_genes + tot_snps) / len(prepared), 1.0)
             pi_g = 1.0 / m_avg
             pi_s = 1.0 / m_avg
-            for _em_it in range(3):
+            obj_trace: List[float] = []
+            em_conv = False
+            em_iters = 0
+            for em_it in range(1, 16):
+                em_iters = em_it
+                prev_pg, prev_ps = pi_g, pi_s
                 sum_pip_g = 0.0
                 sum_pip_s = 0.0
-                for ib, (zj, Rj, pv, _, ldi, _) in prepared.items():
-                    ng = len(screen_meta[ib][0].gene_ids)
+                tot_lse = 0.0
+                for ib, (zj, Rj, pv, vmask, ldi, _, _) in prepared.items():
+                    ng = int(np.sum(vmask))
                     ns = len(screen_meta[ib][0].z_gwas)
                     log_w = np.concatenate([
                         np.full(ng, np.log(max(pi_g, 1e-6)), dtype=float),
                         np.full(ns, np.log(max(pi_s, 1e-6)), dtype=float),
                     ])
-                    pips_em, _, _, _, _ = self._fit_joint_susie_rss(zj, Rj, pv, log_w, ldi)
+                    pips_em, _, _, _, tr_em = self._fit_joint_susie_rss(zj, Rj, pv, log_w, ldi)
                     sum_pip_g += float(np.sum(pips_em[:ng]))
                     sum_pip_s += float(np.sum(pips_em[ng:]))
-                # Weak Beta(1, 1) pseudo-count smoothing for stability
+                    if tr_em:
+                        tot_lse += float(tr_em[-1])
+                obj_trace.append(round(tot_lse, 6))
                 pi_g = float(np.clip((sum_pip_g + 0.5) / (max(tot_genes, 1) + 1.0), 1e-4, 0.25))
                 pi_s = float(np.clip((sum_pip_s + 0.5) / (max(tot_snps, 1) + 1.0), 1e-4, 0.25))
+                if max(abs(pi_g - prev_pg), abs(pi_s - prev_ps)) < 1e-4:
+                    em_conv = True
+                    break
             pi_gene_est = pi_g
             pi_snp_est = pi_s
+            group_prior_fit = GroupPriorFit(
+                pi_gene=pi_g,
+                pi_snp=pi_s,
+                n_training_blocks=len(prepared),
+                n_screened_blocks=len(prepared),
+                iterations=em_iters,
+                converged=em_conv,
+                objective_trace=tuple(obj_trace),
+                initialization="symmetric_uniform_1_over_m_avg",
+                estimation_scope="screened_blocks_empirical_prior_heuristic",
+            )
 
         results: List[BlockFineMapResult] = []
         for idx_b, (blk, m_eff, screen_p, kl_tail, eigvals) in enumerate(screen_meta):
@@ -519,8 +681,9 @@ class TowerCutJointSuSiE:
                 for g, r in zip(valid_g, rej_blk):
                     sel_bh_pass[g] = bool(r)
 
-            z_joint, R_joint, prior_vars, valid_mask, ld_infl, ld_audit = prepared[idx_b]
-            n_genes = len(blk.gene_ids)
+            z_joint, R_joint, prior_vars, valid_mask, ld_infl, ld_audit, design_audit = prepared[idx_b]
+            valid_gene_ids = [g for j, g in enumerate(blk.gene_ids) if valid_mask[j]]
+            n_genes = len(valid_gene_ids)
             n_snps = len(blk.z_gwas)
             m_tot = n_genes + n_snps
 
@@ -547,18 +710,56 @@ class TowerCutJointSuSiE:
             glassy_jam = bool(tap_max_eig >= 1.0)
 
             gene_pips: Dict[str, MaybeFloat] = {}
+            valid_cursor = 0
             for j, g in enumerate(blk.gene_ids):
                 if not valid_mask[j]:
-                    gene_pips[g] = MissingSentinel(MissingReason.INVALID_INPUT, f"{g} zero-norm weight")
+                    gene_pips[g] = MissingSentinel(MissingReason.WEIGHT_FIT_FAILED, f"{g} excluded from joint model (unfitted or zero-norm weight)")
                 else:
-                    gene_pips[g] = float(pips[j])
+                    gene_pips[g] = float(pips[valid_cursor])
+                    valid_cursor += 1
 
             max_snp_pip: MaybeFloat = (
                 float(np.max(pips[n_genes:]))
                 if n_snps > 0
                 else MissingSentinel(MissingReason.NOT_EVALUATED, "n_snps == 0")
             )
-            cs_list = self._extract_credible_sets(alpha_mat, R_joint, blk.gene_ids, n_snps)
+            max_gene_pip: MaybeFloat = (
+                float(np.max(pips[:n_genes]))
+                if n_genes > 0
+                else MissingSentinel(MissingReason.NOT_EVALUATED, "n_valid_genes == 0")
+            )
+            gene_mass = float(np.sum(pips[:n_genes])) if n_genes > 0 else 0.0
+            snp_mass = float(np.sum(pips[n_genes:])) if n_snps > 0 else 0.0
+            max_gs_corr: MaybeFloat = (
+                float(np.max(np.abs(R_joint[:n_genes, n_genes:])))
+                if (n_genes > 0 and n_snps > 0)
+                else MissingSentinel(MissingReason.NOT_EVALUATED, "no gene-SNP pairs")
+            )
+            if n_genes == 0:
+                amb_interp = "VARIANT_SUPPORTED" if (isinstance(max_snp_pip, float) and max_snp_pip >= 0.5) else "INSUFFICIENT_INFORMATION"
+            elif isinstance(max_gene_pip, float) and isinstance(max_snp_pip, float):
+                if max_gene_pip >= 0.5 and max_snp_pip >= 0.5:
+                    amb_interp = "GENE_VARIANT_AMBIGUOUS"
+                elif max_gene_pip >= 0.5:
+                    amb_interp = "GENE_SUPPORTED"
+                elif max_snp_pip >= 0.5:
+                    amb_interp = "VARIANT_SUPPORTED"
+                else:
+                    amb_interp = "INSUFFICIENT_INFORMATION"
+            else:
+                amb_interp = "INSUFFICIENT_INFORMATION"
+            amb_report = GeneSNPAmbiguityReport(
+                gene_posterior_mass=gene_mass,
+                snp_posterior_mass=snp_mass,
+                max_gene_pip=max_gene_pip,
+                max_snp_pip=max_snp_pip,
+                max_gene_snp_abs_corr=max_gs_corr,
+                interpretation=amb_interp,
+            )
+
+            cs_list, rej_cs_list = self._extract_credible_sets(
+                alpha_mat, R_joint, valid_gene_ids, n_snps, snp_ids=blk.snp_ids
+            )
             cs_genes = sorted({g for cs in cs_list for g in cs.gene_members})
 
             rubric = DocumentaryRubric(
@@ -604,6 +805,10 @@ class TowerCutJointSuSiE:
                     rubric=rubric,
                     ld_kriging_mismatch=ld_audit.kriging_mismatch,
                     ld_kriging_outliers=list(ld_audit.kriging_outlier_indices),
+                    joint_design_audit=design_audit,
+                    ambiguity_report=amb_report,
+                    group_prior_fit=group_prior_fit,
+                    rejected_credible_sets=rej_cs_list,
                 )
             )
         return results

@@ -1,4 +1,15 @@
-"""End-to-End Enter-TWAS v1.1.0 Pipeline Orchestrator (Stages 1-6 + LD-Aware GeneSetEngine + Harmonized File Entry)."""
+"""End-to-End Enter-TWAS v2.0.0 Pipeline Orchestrator (Stages 1-6 + LD-Aware GeneSetEngine + Harmonized File Entry).
+
+Upgrades for v2.0.0:
+  - TWAS-001: Forwards `require_comparator_ld_for_h2` and `require_convergence_for_h2` from RunConfig.
+  - TWAS-003 & §15: Forwards fine-mapping `converged` and `ld_kriging_mismatch` into DualLedgerExporter.
+  - TWAS-006 & §7.2: Propagates `fitted_gene_mask` from `run_from_files` so failed weight fits never enter
+    joint inference as zero columns, and logs summary-only evidence ceiling metadata.
+  - TWAS-007 & §32.2: Finalizes `stage_manifest` BEFORE export and hashes in-memory eQTL inputs.
+  - TWAS-008 & TWAS-009: Binds multi-block gene deduplication (`GeneStatistic`) to exact block covariance
+    under `RunConfig.multi_block_gene_policy` (default `PREDECLARED_BLOCK`, order-invariant).
+  - TWAS-014: Safely skips Stage 5 cross-ancestry when `enable_experimental=False` (`ancestry_engine is None`).
+"""
 
 from __future__ import annotations
 
@@ -13,6 +24,7 @@ from .cat0 import CrossAncestryResult
 from .experimental import CAT0AncestryCurvature
 from .finemap import BlockFineMapResult, TowerCutJointSuSiE
 from .genesets import GeneSetEngine, GeneSetRecord
+from .governance import summary_mode_evidence_ceiling
 from .io import (
     check_deletion_trace_overlap,
     check_sample_complexity,
@@ -21,13 +33,15 @@ from .io import (
     load_ld_matrix,
 )
 from .ld_audit import FramePerturbLDMonitor
-from .ledger import DualLedgerExporter, LedgerRecord
+from .ledger import DualLedgerExporter, LedgerRecord, canonical_content_sha256
 from .types import (
     BiologicalCone,
+    GeneStatistic,
     H3ClinicalEvidence,
     LDBlockInput,
     MissingReason,
     MissingSentinel,
+    MultiBlockGenePolicy,
     RunConfig,
     TypedEffect,
     is_missing,
@@ -37,7 +51,7 @@ from .weights import HuberVoronoiWeightFitter
 
 @dataclass
 class PipelineOutput:
-    """Complete auditable output of an Enter-TWAS v1.1.0 run."""
+    """Complete auditable output of an Enter-TWAS v2.0.0 run."""
 
     block_results: List[BlockFineMapResult]
     cascade_results: Dict[str, CascadeResult]
@@ -51,7 +65,7 @@ class PipelineOutput:
 
 
 class EnterTWASPipeline:
-    """Orchestrates Stages 1-6, LD-aware GeneSetEngine, and atomic Dual-Ledger export."""
+    """Orchestrates Stages 1-6, LD-aware GeneSetEngine, and transactional Dual-Ledger export."""
 
     def __init__(
         self,
@@ -95,6 +109,7 @@ class EnterTWASPipeline:
         self.geneset_engine = geneset_engine or GeneSetEngine(
             hub_share_thresh=self.run_config.hub_share_threshold
         )
+        # TWAS-001: Forward ALL relevant RunConfig thresholds & governance flags to DualLedgerExporter
         self.exporter = exporter or DualLedgerExporter(
             min_f_stat=self.run_config.f_stat_threshold,
             min_pip=self.run_config.pip_threshold,
@@ -102,29 +117,86 @@ class EnterTWASPipeline:
             max_ld_eps_g=self.run_config.ld_eps_threshold,
             require_coloc_for_h2=self.run_config.require_coloc_for_h2,
             require_cs_purity_for_h2=self.run_config.require_cs_purity_for_h2,
+            require_comparator_ld_for_h2=self.run_config.require_comparator_ld_for_h2,
+            require_convergence_for_h2=self.run_config.require_convergence_for_h2,
             min_cv_r2=self.run_config.cv_r2_min,
             max_cv_p=self.run_config.cv_p_max,
             run_config=self.run_config,
         )
 
     @staticmethod
+    def _select_multiblock_gene_stats(
+        block_results: Sequence[BlockFineMapResult],
+        policy: str = MultiBlockGenePolicy.PREDECLARED_BLOCK.value,
+    ) -> Tuple[Dict[str, GeneStatistic], List[str]]:
+        """TWAS-008 & TWAS-009: Select one GeneStatistic per gene bound to its exact block & covariance index."""
+        by_gene: Dict[str, List[Tuple[str, int, Any]]] = {}
+        for br in block_results:
+            idx_map = {g: i for i, g in enumerate(br.gene_order)}
+            for g, zval in br.gene_zscores.items():
+                by_gene.setdefault(g, []).append((br.block_id, idx_map.get(g, -1), zval))
+
+        selected: Dict[str, GeneStatistic] = {}
+        dup_genes: List[str] = []
+        for g, entries in by_gene.items():
+            if len(entries) > 1:
+                dup_genes.append(g)
+            # Sort canonically by block_id so block input order reversal never changes selection
+            canon = sorted(entries, key=lambda x: x[0])
+            valid_entries = [e for e in canon if not is_missing(e[2])]
+            if not valid_entries:
+                bid, cov_i, zv = canon[0]
+            elif policy == MultiBlockGenePolicy.EXPLORATORY_MAX_ABS.value:
+                bid, cov_i, zv = max(valid_entries, key=lambda e: (abs(float(e[2])), -canon.index(e)))
+            else:
+                # PREDECLARED_BLOCK / PRIMARY_MODEL: deterministic canonical block_id order
+                bid, cov_i, zv = valid_entries[0]
+            selected[g] = GeneStatistic(
+                gene_id=g,
+                block_id=bid,
+                tissue_id="pan-tissue",
+                model_id=f"{bid}::{g}",
+                z_score=zv,
+                covariance_index=(cov_i if cov_i >= 0 else None),
+                selection_policy=policy,
+            )
+        return selected, sorted(dup_genes)
+
+    @staticmethod
     def _assemble_geneset_corr(
         block_results: Sequence[BlockFineMapResult],
         gene_sets: Dict[str, Sequence[str]],
-        gene_z_by_id: Dict[str, Any],
+        gene_stats: Dict[str, Any],
     ) -> Dict[str, np.ndarray]:
-        """Build block-diagonal gene-gene LD matrices Omega for each gene set from fitted/screened blocks."""
-        # Map gene_id -> (block_id, local_idx, omega)
-        gene_loc: Dict[str, Tuple[str, int, np.ndarray]] = {}
+        """Build block-diagonal gene-gene LD matrices Omega aligned to the exact selected block per gene."""
+        omega_by_block: Dict[str, Tuple[Dict[str, int], np.ndarray]] = {}
         for br in block_results:
             if br.gene_ld_omega is not None and len(br.gene_order) == br.gene_ld_omega.shape[0]:
-                for idx, g in enumerate(br.gene_order):
-                    if g not in gene_loc:
-                        gene_loc[g] = (br.block_id, idx, br.gene_ld_omega)
+                omega_by_block[br.block_id] = ({g: idx for idx, g in enumerate(br.gene_order)}, br.gene_ld_omega)
+
+        # Support both Dict[str, GeneStatistic] and legacy Dict[str, MaybeFloat]
+        gene_loc: Dict[str, Tuple[str, int, np.ndarray]] = {}
+        gene_z_lookup: Dict[str, Any] = {}
+        for g, val in gene_stats.items():
+            if isinstance(val, GeneStatistic):
+                gene_z_lookup[g] = val.z_score
+                if val.block_id in omega_by_block:
+                    idx_map, om = omega_by_block[val.block_id]
+                    if g in idx_map:
+                        gene_loc[g] = (val.block_id, idx_map[g], om)
+            else:
+                gene_z_lookup[g] = val
+
+        if not gene_loc:
+            for br in block_results:
+                if br.gene_ld_omega is not None and len(br.gene_order) == br.gene_ld_omega.shape[0]:
+                    for idx, g in enumerate(br.gene_order):
+                        if g not in gene_loc:
+                            gene_loc[g] = (br.block_id, idx, br.gene_ld_omega)
 
         out: Dict[str, np.ndarray] = {}
         for set_id, members in gene_sets.items():
-            obs = [g for g in dict.fromkeys(members) if g in gene_z_by_id and not is_missing(gene_z_by_id[g])]
+            obs = [g for g in dict.fromkeys(members) if g in gene_z_lookup and not is_missing(gene_z_lookup[g])]
             k = len(obs)
             if k < 2:
                 continue
@@ -158,6 +230,9 @@ class EnterTWASPipeline:
         extra_deviations: Sequence[str] = (),
         extra_run_log: Sequence[str] = (),
         study_name: str = "Enter-TWAS",
+        stage_manifest_overrides: Optional[Dict[str, Any]] = None,
+        input_content_hashes: Optional[Dict[str, str]] = None,
+        extra_metadata_overrides: Optional[Dict[str, Any]] = None,
     ) -> PipelineOutput:
         f_map = gene_f_stats or {}
         pph4_map = gene_pph4 or {}
@@ -177,22 +252,27 @@ class EnterTWASPipeline:
             "Stage6_DualLedger": "EXECUTED",
             "GeneSetEngine": "EXECUTED_LD_AWARE_GLS" if gene_sets else "SKIPPED_NO_GENE_SETS",
         }
+        if stage_manifest_overrides:
+            stage_manifest.update(stage_manifest_overrides)
 
         block_results = self.finemapper.run_genome_wide(blocks)
         n_surv = sum(1 for r in block_results if r.survived_tower_cut)
         run_log.append(f"Stage 4 evaluated {len(block_results)} LD blocks; {n_surv} survived BH Level-1 screen.")
 
+        # TWAS-014: Guard experimental ancestry engine when enable_experimental=False
         anc_res: Optional[CrossAncestryResult] = None
         if ancestry_profiles and len(ancestry_profiles) >= 2:
-            anc_res = self.ancestry_engine.compute_kappa_anc(ancestry_profiles, ancestry_ses=ancestry_ses)
-            stage_manifest["Stage5_CrossAncestry"] = f"EXECUTED_{anc_res.status}"
-            run_log.append(f"Stage 5 cross-ancestry completed (status={anc_res.status}, K={anc_res.n_ancestries}).")
+            if self.ancestry_engine is None:
+                stage_manifest["Stage5_CrossAncestry"] = "SKIPPED_EXPERIMENTAL_DISABLED"
+                run_log.append("Stage 5 cross-ancestry skipped: enable_experimental=False (experimental quarantine).")
+            else:
+                anc_res = self.ancestry_engine.compute_kappa_anc(ancestry_profiles, ancestry_ses=ancestry_ses)
+                stage_manifest["Stage5_CrossAncestry"] = f"EXECUTED_{anc_res.status}"
+                run_log.append(f"Stage 5 cross-ancestry completed (status={anc_res.status}, K={anc_res.n_ancestries}).")
 
         blk_lookup = {b.block_id: b for b in blocks}
         cascade_results: Dict[str, CascadeResult] = {}
         ledger_records: List[LedgerRecord] = []
-        # S7 fix: Key gene Z-scores by (gene_id, block_id) to prevent silent cross-block overwrites
-        gene_z_by_pair: Dict[Tuple[str, str], Any] = {}
 
         for blk_res in block_results:
             blk_in = blk_lookup[blk_res.block_id]
@@ -206,6 +286,10 @@ class EnterTWASPipeline:
                     f"Block {blk_res.block_id}: advisory TAP spectral radius flag "
                     f"(tap_max_eig={blk_res.tap_max_eig:.3f} >= 1.0)."
                 )
+            if blk_res.status == "FITTED" and blk_res.converged is False:
+                deviations.append(
+                    f"Block {blk_res.block_id}: SuSiE-RSS did not converge within {blk_res.n_iter} iterations; H2 blocked."
+                )
 
             pure_cs_gene_set = set(blk_res.credible_set_genes)
             for gene_id, pip in blk_res.gene_pips.items():
@@ -215,7 +299,6 @@ class EnterTWASPipeline:
                 tz = blk_res.gene_zscores.get(gene_id, MissingSentinel(MissingReason.NOT_EVALUATED, "Z missing"))
                 tp = blk_res.gene_pvals.get(gene_id, MissingSentinel(MissingReason.NOT_EVALUATED, "P missing"))
                 eps_g = blk_res.gene_eps_g.get(gene_id, MissingSentinel(MissingReason.NOT_EVALUATED, "eps_g missing"))
-                gene_z_by_pair[(gene_id, blk_res.block_id)] = tz
 
                 cone_eval = gene_id in layer_map
                 prim_disc = False
@@ -226,7 +309,7 @@ class EnterTWASPipeline:
                         trait_z=float(tz),  # type: ignore[arg-type]
                         primary_cone=g_cone,
                     )
-                    cas_key = gene_id if gene_id not in cascade_results else f"{blk.block_id}::{gene_id}"
+                    cas_key = gene_id if gene_id not in cascade_results else f"{blk_res.block_id}::{gene_id}"
                     cascade_results[cas_key] = c_res
                     prim_disc = c_res.primary_cone_discordance
                     if c_res.quarantined_layers:
@@ -242,6 +325,7 @@ class EnterTWASPipeline:
                 cv_p = cv_p_map.get(gene_id, MissingSentinel(MissingReason.NOT_EVALUATED, "no CV p"))
                 in_cs: Optional[bool] = (gene_id in pure_cs_gene_set) if blk_res.status == "FITTED" else None
 
+                # TWAS-003 & §15: Forward converged and ld_kriging_mismatch into classify_record
                 rec = self.exporter.classify_record(
                     gene_id=gene_id,
                     block_id=blk_res.block_id,
@@ -262,28 +346,40 @@ class EnterTWASPipeline:
                     cv_p=cv_p,
                     cone_key=cone_key,
                     h3_clinical=h3_map.get(gene_id),
+                    ld_kriging_mismatch=blk_res.ld_kriging_mismatch,
+                    converged=blk_res.converged,
                 )
                 ledger_records.append(rec)
 
-        # Optional LD-aware GeneSetEngine (retain strongest |Z| per unique gene if multi-block, log if duplicate)
+        # TWAS-008 & TWAS-009: Policy-governed multi-block gene selection + exact block covariance binding
         gs_records: List[GeneSetRecord] = []
         if gene_sets:
-            gene_z_dedup: Dict[str, Any] = {}
-            dup_genes: List[str] = []
-            for (gid, _bid), val in gene_z_by_pair.items():
-                if gid not in gene_z_dedup:
-                    gene_z_dedup[gid] = val
-                else:
-                    dup_genes.append(gid)
-                    if not is_missing(val) and (is_missing(gene_z_dedup[gid]) or abs(float(val)) > abs(float(gene_z_dedup[gid]))):
-                        gene_z_dedup[gid] = val
+            policy = self.run_config.multi_block_gene_policy
+            selected_stats, dup_genes = self._select_multiblock_gene_stats(block_results, policy=policy)
             if dup_genes:
-                deviations.append(f"Multi-block genes deduplicated by max |Z| for GeneSetEngine: {sorted(set(dup_genes))}")
-            gs_corr = self._assemble_geneset_corr(block_results, gene_sets, gene_z_dedup)
+                deviations.append(f"Multi-block genes resolved via policy={policy}: {dup_genes}")
+            gene_z_dedup = {g: st.z_score for g, st in selected_stats.items()}
+            gs_corr = self._assemble_geneset_corr(block_results, gene_sets, selected_stats)
             gs_cone = gene_set_cone or BiologicalCone("pan-tissue", "pathway", "adult", "disease-liability")
             gs_records = self.geneset_engine.evaluate_sets(
                 gene_z_dedup, gene_sets, cone=gs_cone, gene_corr=gs_corr
             )
+
+        # Hash in-memory inputs for reproducibility if not already provided
+        content_hashes: Dict[str, str] = dict(input_content_hashes or {})
+        if f_map and "gene_f_stats_sha256" not in content_hashes:
+            content_hashes["gene_f_stats_sha256"] = canonical_content_sha256(f_map)
+        if pph4_map and "gene_pph4_sha256" not in content_hashes:
+            content_hashes["gene_pph4_sha256"] = canonical_content_sha256(pph4_map)
+
+        extra_meta: Dict[str, Any] = {
+            "cross_ancestry_status": anc_res.status if anc_res else None,
+            "n_gene_sets": len(gs_records),
+            "multi_block_gene_policy": self.run_config.multi_block_gene_policy,
+            "evidence_policy": self.run_config.evidence_policy,
+        }
+        if extra_metadata_overrides:
+            extra_meta.update(extra_metadata_overrides)
 
         exported: Dict[str, str] = {}
         if output_dir:
@@ -296,12 +392,10 @@ class EnterTWASPipeline:
                 deviations=deviations,
                 run_log=run_log,
                 stage_manifest=stage_manifest,
-                extra_metadata={
-                    "cross_ancestry_status": anc_res.status if anc_res else None,
-                    "n_gene_sets": len(gs_records),
-                },
+                extra_metadata=extra_meta,
                 cache_paths=cache_paths,
                 input_files=input_files,
+                input_content_hashes=content_hashes,
             )
 
         return PipelineOutput(
@@ -328,8 +422,8 @@ class EnterTWASPipeline:
         output_dir: Optional[str] = None,
         study_name: str = "Enter-TWAS-FileRun",
     ) -> PipelineOutput:
-        """End-to-end file entry point with full allele harmonization (I1), separate n_ref/n_eqtl (I2),
-        sample-complexity & overlap gates (I9), deviation logging (I3), and input file hashing (G2)."""
+        """End-to-end file entry point with full allele harmonization, matrix-level missingness,
+        in-memory eQTL content hashing, and finalized pre-export stage_manifest (TWAS-006, TWAS-007)."""
         import pandas as pd
 
         extra_dev: List[str] = []
@@ -347,7 +441,6 @@ class EnterTWASPipeline:
         aligned_z, gwas_stats = harmonize_alleles(ref_df, gwas_df, value_col="Z")
         extra_log.append(f"GWAS harmonization: {gwas_stats}")
 
-        # I9: Sample complexity and deletion-trace overlap checks
         ov = check_deletion_trace_overlap(aligned_z)
         if not ov["passed"]:
             extra_dev.append(f"DELETION_TRACE_FAILURE: GWAS-reference overlap {ov['coverage']:.2%} below threshold.")
@@ -366,27 +459,42 @@ class EnterTWASPipeline:
 
         gene_ids = list(eqtl_by_gene.keys())
         W = np.zeros((p_keep, len(gene_ids)), dtype=float)
+        fitted_gene_mask = np.zeros(len(gene_ids), dtype=bool)
         gene_f_stats: Dict[str, Any] = {}
+        eqtl_serializable: Dict[str, Any] = {}
 
         for j, g in enumerate(gene_ids):
             eq_obj = eqtl_by_gene[g]
             if isinstance(eq_obj, pd.DataFrame):
-                # I1: Harmonize eQTL summary stats against reference panel alleles
                 aligned_eq, eq_stats = harmonize_alleles(ref_sub, eq_obj, value_col="Z")
                 extra_log.append(f"eQTL harmonization ({g}): {eq_stats}")
                 ez_sub = list(aligned_eq)
+                eqtl_serializable[g] = eq_obj.to_dict(orient="list")
             else:
-                # Backward-compatible sequence input (explicitly logged as unharmonized)
                 extra_dev.append(f"Gene {g}: raw unharmonized eQTL Z sequence supplied; prefer DataFrame with A1/A2.")
                 ez_sub = [eq_obj[i] for i in range(len(keep)) if keep[i]]
+                eqtl_serializable[g] = list(ez_sub)
 
             w_res = self.weight_fitter.fit_summary(ez_sub, R_sub, n_eqtl=n_eqtl)
             if isinstance(w_res.weights, MissingSentinel):
                 extra_dev.append(f"Gene {g}: WEIGHT_FIT_FAILED ({w_res.weights.detail}).")
                 gene_f_stats[g] = MissingSentinel(MissingReason.WEIGHT_FIT_FAILED, w_res.weights.detail)
+                fitted_gene_mask[j] = False
             else:
                 W[:, j] = w_res.weights
                 gene_f_stats[g] = w_res.f_stat
+                fitted_gene_mask[j] = True
+
+        # §7.2: Document explicit summary-only evidence ceiling when F-stats are unavailable
+        ceiling = summary_mode_evidence_ceiling(has_external_predictivity=False)
+        extra_log.append(f"Summary-mode evidence ceiling: {ceiling['policy_mode']} (max_tier={ceiling['maximum_eligible_tier']}).")
+
+        eqtl_hash = canonical_content_sha256(eqtl_serializable)
+        weights_hash = canonical_content_sha256({
+            "gene_ids": gene_ids,
+            "fitted_gene_mask": fitted_gene_mask.tolist(),
+            "weights_round8": np.round(W, 8).tolist(),
+        })
 
         blk = LDBlockInput(
             block_id=block_id,
@@ -396,8 +504,10 @@ class EnterTWASPipeline:
             gene_ids=gene_ids,
             snp_ids=ref_sub["SNP"].astype(str).tolist(),
             n_ref=n_ref,
+            fitted_gene_mask=fitted_gene_mask,
         )
-        out = self.run(
+        # TWAS-007: Pass finalized stage_manifest_overrides BEFORE export_all() runs
+        return self.run(
             blocks=[blk],
             gene_f_stats=gene_f_stats,
             output_dir=output_dir,
@@ -405,6 +515,7 @@ class EnterTWASPipeline:
             extra_deviations=extra_dev,
             extra_run_log=extra_log,
             study_name=study_name,
+            stage_manifest_overrides={"Stage1_Weights": "EXECUTED_SUMMARY_FISTA_FROM_FILES"},
+            input_content_hashes={"eqtl_in_memory_sha256": eqtl_hash, "weight_matrix_sha256": weights_hash},
+            extra_metadata_overrides={"summary_evidence_ceiling": ceiling},
         )
-        out.stage_manifest["Stage1_Weights"] = "EXECUTED_SUMMARY_FISTA_FROM_FILES"
-        return out

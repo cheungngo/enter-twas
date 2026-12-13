@@ -1,4 +1,17 @@
-"""AST guard preventing silent NaN->0 / fillna(0) / MissingSentinel->0 coercions and BAR_INCREMENT mutation (v1.5.0)."""
+"""AST guard preventing silent NaN->0 / fillna(0) / MissingSentinel->0 coercions,
+BAR_INCREMENT mutation, and scientific anti-patterns (v2.0.0, §37).
+
+Rules enforced:
+  - BANNED_BAR_INCREMENT_MUTATION: BAR_INCREMENT must remain locked at 0.
+  - NO_NAN_TO_NUM: np.nan_to_num silently coerces NaN to 0.0.
+  - NO_FILLNA_ZERO: fillna(0) silently coerces missing values to 0.0.
+  - NO_MISSING_TO_ZERO_TERNARY: `0.0 if is_missing(...)` coerces sentinel to 0.0.
+  - OR_ZERO_FALLBACK: `x or 0` silent zero fallback.
+  - ET003_NO_RETURN_NAN: returning `float("nan")` or `np.nan` in sentinel-returning
+    analysis modules (genesets, smr_coloc, finemap, ledger, pipeline, governance, weights).
+  - ET007_NO_BROAD_EXCEPT_ADAPTER: broad `except Exception` in `smr_coloc.py`
+    (prevents swallowing runtime bugs behind optional-backend fallbacks; TWAS-005).
+"""
 
 from __future__ import annotations
 
@@ -13,7 +26,24 @@ FORBIDDEN_CALLS = {
     "fillna",
 }
 
-_ALLOW_RE = re.compile(r"#\s*enter:\s*allow-zero-fill\s+reason=\S+", re.IGNORECASE)
+_SENTINEL_MODULES = {
+    "genesets.py",
+    "smr_coloc.py",
+    "finemap.py",
+    "ledger.py",
+    "pipeline.py",
+    "governance.py",
+    "weights.py",
+}
+
+_STRICT_ADAPTER_MODULES = {
+    "smr_coloc.py",
+}
+
+_ALLOW_RE = re.compile(
+    r"#\s*enter:\s*allow-(?:zero-fill|nan-return|broad-except)\s+reason=\S+",
+    re.IGNORECASE,
+)
 
 
 def _has_allow_comment(lines: List[str], node: ast.AST) -> bool:
@@ -33,6 +63,18 @@ def _is_zero_literal(node: ast.AST) -> bool:
     return False
 
 
+def _is_nan_expr(node: Optional[ast.AST]) -> bool:
+    if node is None:
+        return False
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "float":
+        if len(node.args) == 1 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            return node.args[0].value.strip().lower() == "nan"
+    if isinstance(node, ast.Attribute) and node.attr == "nan":
+        if isinstance(node.value, ast.Name) and node.value.id in ("np", "numpy", "math"):
+            return True
+    return False
+
+
 def _targets_bar_increment(node: ast.AST) -> bool:
     for n in ast.walk(node):
         if isinstance(n, ast.Name) and n.id == "BAR_INCREMENT":
@@ -46,6 +88,8 @@ def _scan_source(source: str, file_label: str, path_str: str, cell_index: Option
     lines = source.splitlines()
     tree = ast.parse(source, filename=path_str)
     violations: List[Dict[str, object]] = []
+    check_nan_returns = file_label in _SENTINEL_MODULES
+    check_broad_except = file_label in _STRICT_ADAPTER_MODULES
 
     for node in ast.walk(tree):
         lineno = node.lineno if hasattr(node, "lineno") else -1
@@ -129,6 +173,30 @@ def _scan_source(source: str, file_label: str, path_str: str, cell_index: Option
                         "rule": "OR_ZERO_FALLBACK",
                         "detail": "Forbidden `x or 0` silent zero fallback.",
                     })
+
+        # ET003: forbid returning raw NaN in sentinel-returning modules
+        if check_nan_returns and isinstance(node, ast.Return) and _is_nan_expr(node.value):
+            if not _has_allow_comment(lines, node):
+                violations.append({
+                    "file": file_label,
+                    "line": lineno,
+                    "rule": "ET003_NO_RETURN_NAN",
+                    "detail": "Returning float('nan')/np.nan in sentinel module; return MissingSentinel instead.",
+                })
+
+        # ET007: forbid broad except Exception in strict adapter modules (TWAS-005)
+        if check_broad_except and isinstance(node, ast.ExceptHandler):
+            is_broad = (
+                node.type is None
+                or (isinstance(node.type, ast.Name) and node.type.id in ("Exception", "BaseException"))
+            )
+            if is_broad and not _has_allow_comment(lines, node):
+                violations.append({
+                    "file": file_label,
+                    "line": lineno,
+                    "rule": "ET007_NO_BROAD_EXCEPT_ADAPTER",
+                    "detail": "Broad `except Exception` forbidden in adapter module; catch narrow ImportError/ModuleNotFoundError.",
+                })
 
     if cell_index is not None:
         for v in violations:

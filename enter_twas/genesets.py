@@ -1,18 +1,17 @@
-"""Cone-Typed Gene-Set / Pathway Engine with LD-Aware Competitive GLS & W+/- Hub-Decoupling (v1.1.0).
+"""Cone-Typed Gene-Set / Pathway Engine with LD-Aware Competitive GLS, Correlation-Aware LOGO & Validation Taxonomy (v2.0.0).
 
-Upgrades for v1.1.0 (S6):
-  - Replaces signed mean-Z averaging (which canceled opposing effects and ignored gene-gene LD)
-    with a MAGMA-style one-sided competitive GLS test on y_g = Phi^{-1}(1 - p_g / 2) using the
-    within-block gene-gene LD matrix Omega = W_norm^T R W_norm (with Sigma_S = Omega_S^2 + eps I).
-  - Excludes set members from the background distribution (B = G \\ S).
-  - Preserves MissingSentinel on top_hub_share / w_plus / w_minus without zero coercion.
-  - Removes unverified Oai300-Paving-Audit-A rubric references.
+Upgrades for v2.0.0:
+  - TWAS-010: Replaces numeric float("nan") in evaluate_sets_logo_oos with typed MissingSentinel.
+  - TWAS-011: Distinguishes held-out-gene stability (GENE_HELD_OUT) from independent cohort
+    replication (COHORT_HELD_OUT / EXTERNAL_REPLICATION); separates direction concordance from
+    statistical significance.
+  - §21.2: Supports correlation-aware Stouffer & LOGO aggregation Z = (w^T Z) / sqrt(w^T Omega w)
+    when gene correlation matrix Omega is provided.
 """
 
 from __future__ import annotations
 
 import math
-
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -20,7 +19,15 @@ import numpy as np
 from scipy.stats import norm
 
 from .ld_audit import FramePerturbLDMonitor, cauchy_acat
-from .types import BiologicalCone, DocumentaryRubric, MaybeFloat, MissingReason, MissingSentinel, is_missing
+from .types import (
+    BiologicalCone,
+    DocumentaryRubric,
+    MaybeFloat,
+    MissingReason,
+    MissingSentinel,
+    ValidationLevel,
+    is_missing,
+)
 
 
 def _magma_probit_score(z_arr: np.ndarray) -> np.ndarray:
@@ -64,9 +71,25 @@ def _gls_competitive_z(
     return z_comp, max(min(p_one_sided, 1.0), 1e-300)
 
 
+def _correlated_stouffer_z(vals: np.ndarray, omega: Optional[np.ndarray] = None) -> MaybeFloat:
+    """Correlation-aware Stouffer Z = (1^T Z) / sqrt(1^T Omega 1); returns MissingSentinel on invalid variance."""
+    k = vals.size
+    if k == 0:
+        return MissingSentinel(MissingReason.INSUFFICIENT_INSTRUMENTS, "empty Z vector for Stouffer")
+    if omega is None:
+        return float(np.sum(vals) / math.sqrt(float(k)))
+    if omega.shape != (k, k) or not np.all(np.isfinite(omega)):
+        return MissingSentinel(MissingReason.INVALID_GENE_COVARIANCE, "invalid Omega shape or non-finite entries")
+    ones = np.ones(k, dtype=float)
+    var = float(ones @ omega @ ones)
+    if var <= 1e-12:
+        return MissingSentinel(MissingReason.INVALID_GENE_COVARIANCE, f"non-positive Stouffer variance ({var:.3e})")
+    return float(np.sum(vals) / math.sqrt(var))
+
+
 @dataclass
 class GeneSetRecord:
-    """Typed pathway-level summary under the Enter-TWAS cone + zero-imputation contract."""
+    """Typed pathway-level summary under the Enter-TWAS cone + missingness-aware contract."""
 
     set_id: str
     cone: BiologicalCone
@@ -152,6 +175,7 @@ class GeneSetEngine:
             bg_z = np.array([zv for g, zv in valid_universe.items() if g not in obs_set], dtype=float)
             z_arr = np.asarray(obs_z, dtype=float)
             y_set = _magma_probit_score(z_arr)
+            omega = None
             if bg_z.size < 2:
                 z_comp: MaybeFloat = MissingSentinel(
                     MissingReason.NOT_EVALUATED,
@@ -161,9 +185,9 @@ class GeneSetEngine:
                     MissingReason.NOT_EVALUATED,
                     f"insufficient non-set background genes ({bg_z.size} < 2)",
                 )
+                y_bg = np.array([], dtype=float)
             else:
                 y_bg = _magma_probit_score(bg_z)
-                omega = None
                 if gene_corr and set_id in gene_corr and gene_corr[set_id].shape == (n_obs, n_obs):
                     omega = np.asarray(gene_corr[set_id], dtype=float)
                 z_comp, p_comp = _gls_competitive_z(y_set, y_bg, omega_set=omega)
@@ -178,13 +202,13 @@ class GeneSetEngine:
             w_minus: MaybeFloat = hub["w_minus"]
             hub_dom = (not is_missing(top_share)) and (float(top_share) >= self.hub_share_thresh)  # type: ignore[arg-type]
 
-            if n_obs > self.min_genes and top_idx is not None:
+            if n_obs > self.min_genes and top_idx is not None and bg_z.size >= 2:
                 y_loo = np.delete(y_set, top_idx)
                 omega_loo = np.delete(np.delete(omega, top_idx, axis=0), top_idx, axis=1) if omega is not None else None
                 z_loo_val, _ = _gls_competitive_z(y_loo, y_bg, omega_set=omega_loo)
                 z_loo: MaybeFloat = z_loo_val
             else:
-                z_loo = MissingSentinel(MissingReason.NOT_EVALUATED, "too few genes for leave-hub-out")
+                z_loo = MissingSentinel(MissingReason.NOT_EVALUATED, "too few genes or background for leave-hub-out")
 
             rubric = DocumentaryRubric(
                 claim_scope=f"LD-aware competitive pathway-set test ({set_id})",
@@ -233,53 +257,112 @@ class GeneSetEngine:
 
 @dataclass(frozen=True)
 class LOGOOutOfSampleResult:
-    """Out-of-sample leave-one-gene-out (LOGO) polygenic stability record."""
+    """Held-out-gene / non-anchor leave-one-gene-out (LOGO) polygenic stability record (v2.0.0)."""
 
     set_name: str
     n_discovery: int
     n_oos: int
-    discovery_min_logo_z: float
-    oos_stouffer_z: float
-    gw_min_logo_z: float
+    discovery_min_logo_z: MaybeFloat
+    oos_stouffer_z: MaybeFloat
+    gw_min_logo_z: MaybeFloat
     tier: str
+    validation_level: ValidationLevel = ValidationLevel.GENE_HELD_OUT
+    correlation_aware: bool = False
+    non_anchor_direction: str = "not_evaluated"
+    non_anchor_significance: str = "not_evaluated"
+    replication_status: str = "not_established"
 
 
 def evaluate_sets_logo_oos(
     *,
-    gene_z: dict[str, float],
+    gene_z: dict[str, MaybeFloat],
     gene_sets: dict[str, list[str]],
     discovery_anchors: set[str],
     min_logo_z: float = 1.96,
     min_oos_z: float = 0.0,
+    min_replication_z: float = 1.96,
+    gene_corr: Optional[Dict[str, np.ndarray]] = None,
+    validation_level: ValidationLevel = ValidationLevel.GENE_HELD_OUT,
 ) -> list[LOGOOutOfSampleResult]:
-    """Evaluate discovery-anchor vs. unbiased genome-wide out-of-sample LOGO stability.
+    """Evaluate discovery-anchor vs. non-anchor held-out-gene LOGO stability.
 
-    Classifies each gene set into:
-      - ``TIER_A_POLYGENIC_AXIS``: discovery LOGO stable AND OOS Stouffer Z > min_oos_z AND GW min LOGO >= min_logo_z
-      - ``TIER_B_DISCOVERY_ONLY``: GW min LOGO >= min_logo_z OR discovery LOGO stable, but OOS not certified
-      - ``FAIL_NOT_PROMOTED``: collapses under out-of-sample or leave-one-gene-out validation
+    v2.0.0 upgrades (TWAS-010, TWAS-011, §21):
+      - Emits MissingSentinel (never float("nan")) for unavailable LOGO / Stouffer quantities.
+      - Supports correlation-aware Stouffer & LOGO denominators when gene_corr is supplied.
+      - Separates non-anchor direction concordance from statistical significance and cohort-level
+        replication via explicit ValidationLevel taxonomy.
     """
     results: list[LOGOOutOfSampleResult] = []
     for name, genes in gene_sets.items():
-        present = [g for g in genes if g in gene_z and math.isfinite(float(gene_z[g]))]
+        uniq_genes = list(dict.fromkeys(genes))
+        present_idx: list[int] = []
+        present: list[str] = []
+        for idx_g, g in enumerate(uniq_genes):
+            if g in gene_z and not is_missing(gene_z[g]):
+                present_idx.append(idx_g)
+                present.append(g)
+
+        omega_full: Optional[np.ndarray] = None
+        if gene_corr and name in gene_corr:
+            cand = np.asarray(gene_corr[name], dtype=float)
+            if cand.shape == (len(present), len(present)):
+                omega_full = cand
+            elif cand.shape == (len(uniq_genes), len(uniq_genes)):
+                omega_full = cand[np.ix_(present_idx, present_idx)]
+
+        pos_map = {g: i for i, g in enumerate(present)}
         disc = [g for g in present if g in discovery_anchors]
         oos = [g for g in present if g not in discovery_anchors]
 
-        def _min_logo(glist: list[str]) -> float:
+        def _min_logo(glist: list[str], reason: MissingReason) -> MaybeFloat:
             if len(glist) < 2:
-                return float("nan")
-            vals = np.array([float(gene_z[g]) for g in glist], dtype=np.float64)
-            s_all = float(np.sum(vals))
-            denom = math.sqrt(float(len(glist) - 1))
-            return float(min((s_all - float(v)) / denom for v in vals))
+                return MissingSentinel(reason, f"{name}: {len(glist)} < 2 genes for LOGO")
+            vals = np.array([float(gene_z[g]) for g in glist], dtype=np.float64)  # type: ignore[arg-type]
+            sub_omega = None
+            if omega_full is not None:
+                idxs = [pos_map[g] for g in glist]
+                sub_omega = omega_full[np.ix_(idxs, idxs)]
+            loo_vals: list[float] = []
+            for k in range(len(glist)):
+                v_loo = np.delete(vals, k)
+                om_loo = np.delete(np.delete(sub_omega, k, axis=0), k, axis=1) if sub_omega is not None else None
+                z_k = _correlated_stouffer_z(v_loo, omega=om_loo)
+                if isinstance(z_k, MissingSentinel):
+                    return z_k
+                loo_vals.append(float(z_k))
+            return float(min(loo_vals))
 
-        disc_min = _min_logo(disc)
-        gw_min = _min_logo(present)
-        oos_z = float(np.sum([float(gene_z[g]) for g in oos]) / math.sqrt(float(len(oos)))) if oos else float("nan")
+        disc_min = _min_logo(disc, MissingReason.INSUFFICIENT_DISCOVERY_GENES)
+        gw_min = _min_logo(present, MissingReason.INSUFFICIENT_INSTRUMENTS)
+        if oos:
+            oos_vals = np.array([float(gene_z[g]) for g in oos], dtype=np.float64)  # type: ignore[arg-type]
+            oos_omega = None
+            if omega_full is not None:
+                oos_idxs = [pos_map[g] for g in oos]
+                oos_omega = omega_full[np.ix_(oos_idxs, oos_idxs)]
+            oos_z = _correlated_stouffer_z(oos_vals, omega=oos_omega)
+        else:
+            oos_z = MissingSentinel(MissingReason.INSUFFICIENT_NONANCHOR_GENES, f"{name}: 0 non-anchor genes")
 
-        disc_ok = math.isfinite(disc_min) and disc_min >= min_logo_z
-        gw_ok = math.isfinite(gw_min) and gw_min >= min_logo_z
-        oos_ok = math.isfinite(oos_z) and oos_z > min_oos_z
+        disc_ok = (not is_missing(disc_min)) and (float(disc_min) >= min_logo_z)  # type: ignore[arg-type]
+        gw_ok = (not is_missing(gw_min)) and (float(gw_min) >= min_logo_z)  # type: ignore[arg-type]
+        oos_ok = (not is_missing(oos_z)) and (float(oos_z) > min_oos_z)  # type: ignore[arg-type]
+
+        if is_missing(oos_z):
+            na_dir = "not_evaluated"
+            na_sig = "not_evaluated"
+            rep_status = "not_established"
+        else:
+            oz = float(oos_z)  # type: ignore[arg-type]
+            na_dir = "concordant" if oz > 0.0 else "discordant"
+            na_sig = "independently_significant" if oz >= min_replication_z else "not_significant"
+            if (
+                oz >= min_replication_z
+                and validation_level in (ValidationLevel.COHORT_HELD_OUT, ValidationLevel.EXTERNAL_REPLICATION)
+            ):
+                rep_status = "independently_replicated"
+            else:
+                rep_status = "not_established"
 
         if disc_ok and gw_ok and oos_ok:
             tier = "TIER_A_POLYGENIC_AXIS"
@@ -297,6 +380,11 @@ def evaluate_sets_logo_oos(
                 oos_stouffer_z=oos_z,
                 gw_min_logo_z=gw_min,
                 tier=tier,
+                validation_level=validation_level,
+                correlation_aware=(omega_full is not None),
+                non_anchor_direction=na_dir,
+                non_anchor_significance=na_sig,
+                replication_status=rep_status,
             )
         )
     return results

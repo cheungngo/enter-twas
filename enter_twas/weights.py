@@ -1,17 +1,13 @@
-"""Stage 1: Outlier-Resistant Huber-Voronoi Cis-eQTL Weights & L1000 Reversal (v1.1.0).
+"""Stage 1: Outlier-Resistant Huber-Voronoi Cis-eQTL Weights & L1000 Reversal (v2.0.0).
 
-Upgrades for v1.1.0:
-  - S10: Clipped Voronoi spatial weights using scipy.spatial.cKDTree (O(n log n),
-         bounding-box clipped; intended for donor/pseudobulk or spatial M1 models—
-         for cis-eQTLs, fit at donor/pseudobulk level so genotype X is independent).
-  - §4.1: Unpenalized intercept inside the Huber objective, IRLS residual-scale MAD
-          update, standardized X, grouped (donor) K-fold CV, separate Pearson CV R^2
-          (cv_pearson_r2) and signed Spearman metric (cv_spearman_signed_r2), internal
-          F-stat derived from CV R^2, and MissingSentinel(NOT_EVALUATED) for missing CV.
-  - §4.1: O(p^3) precision-matrix iterative DENTIST filter in fit_summary.
-  - §3: Explicit missing_prior_factor (distinct from zero S2O score), reachable [0.5, 1.5]
-        S2O penalty factors, MissingSentinel on empty robust_mad_scale or <2 cutoff fits.
-  - S9: Gene-ID-matched score_l1000_reversal with shared delta=2.0 (aligned with cgr_enter).
+Upgrades for v2.0.0 (sections 6-8):
+  - WeightFitResult carries explicit `method` (WeightMethod), `strength_metric`
+    (StrengthMetric), Kish effective sample size `n_eff_voronoi` for spatial
+    Voronoi weights, and out-of-sample predictive R^2 `cv_pred_r2 = 1 - SSE/SST`
+    alongside `cv_pearson_r2` and `cv_spearman_signed_r2`.
+  - Preserves all v1.1.0-v1.8.0 invariants: unpenalized intercept, IRLS MAD scale,
+    grouped K-fold CV, O(p^3) precision-matrix DENTIST filter, reachable [0.5, 1.5]
+    S2O penalty factors, and dual L1000 sign conventions.
 """
 
 from __future__ import annotations
@@ -23,7 +19,15 @@ import numpy as np
 from scipy.spatial import Voronoi, cKDTree
 from scipy.stats import pearsonr, spearmanr
 
-from .types import DocumentaryRubric, MaybeFloat, MissingReason, MissingSentinel, is_missing
+from .types import (
+    DocumentaryRubric,
+    MaybeFloat,
+    MissingReason,
+    MissingSentinel,
+    StrengthMetric,
+    WeightMethod,
+    is_missing,
+)
 
 
 def robust_mad_scale(x: np.ndarray) -> MaybeFloat:
@@ -63,7 +67,6 @@ def _clip_polygon_to_box(poly: np.ndarray, xmin: float, xmax: float, ymin: float
         return np.asarray(out, dtype=float) if out else np.empty((0, 2), dtype=float)
 
     pts = np.asarray(poly, dtype=float)
-    # a_in != b_in guarantees b[axis] - a[axis] != 0; divide directly by signed delta
     pts = _clip_edge(pts, lambda p: p[0] >= xmin, lambda a, b: np.array([xmin, a[1] + (b[1] - a[1]) * (xmin - a[0]) / (b[0] - a[0])]))
     pts = _clip_edge(pts, lambda p: p[0] <= xmax, lambda a, b: np.array([xmax, a[1] + (b[1] - a[1]) * (xmax - a[0]) / (b[0] - a[0])]))
     pts = _clip_edge(pts, lambda p: p[1] >= ymin, lambda a, b: np.array([a[0] + (b[0] - a[0]) * (ymin - a[1]) / (b[1] - a[1]), ymin]))
@@ -83,12 +86,7 @@ def clipped_voronoi_weights(
     sections: Optional[Sequence[Any]] = None,
     cap_quantile: float = 0.90,
 ) -> Tuple[np.ndarray, Dict[str, Any]]:
-    """O(n log n) cKDTree + bounding-box-clipped inverse-density Voronoi weights (S10).
-
-    Performs per-section tessellation when `sections` is provided, avoids O(n^2)
-    dense distance matrices, clips unbounded/boundary cells to the padded bounding
-    box, and checks nearest-neighbor percolation (Family 224).
-    """
+    """O(n log n) cKDTree + bounding-box-clipped inverse-density Voronoi weights (S10)."""
     arr = np.asarray(coords, dtype=float)
     if arr.ndim == 1:
         arr = arr[:, None]
@@ -96,7 +94,7 @@ def clipped_voronoi_weights(
     if n == 0:
         raise ValueError("coords must be non-empty.")
     if n <= 3:
-        return np.ones(n, dtype=float), {"method": "uniform_small_n", "percolation_flag": False, "n": n}
+        return np.ones(n, dtype=float), {"method": "uniform_small_n", "percolation_flag": False, "n": n, "n_eff_voronoi": float(n)}
 
     if sections is not None:
         sec_arr = np.asarray(list(sections))
@@ -108,9 +106,14 @@ def clipped_voronoi_weights(
             weights[mask] = w_sub
             perc_flags.append(bool(info_sub.get("percolation_flag", False)))
         weights = weights / max(float(np.mean(weights)), 1e-12)
-        return weights, {"method": "per_section_clipped_voronoi", "percolation_flag": any(perc_flags), "n": n}
+        n_eff = float((np.sum(weights) ** 2) / max(float(np.sum(weights ** 2)), 1e-12))
+        return weights, {
+            "method": "per_section_clipped_voronoi",
+            "percolation_flag": any(perc_flags),
+            "n": n,
+            "n_eff_voronoi": n_eff,
+        }
 
-    # O(n log n) nearest-neighbor distances via cKDTree
     tree = cKDTree(arr)
     dists, _ = tree.query(arr, k=min(2, n))
     nn_dists = dists[:, 1] if dists.ndim == 2 and dists.shape[1] > 1 else np.ones(n, dtype=float)
@@ -131,17 +134,16 @@ def clipped_voronoi_weights(
         widths = np.clip(widths, 1e-6 * max(cap, 1.0), max(cap, 1e-6))
         inv_w = np.empty(n, dtype=float)
         inv_w[order] = widths / float(np.mean(widths))
-        return inv_w, {"method": "1d_clipped_voronoi", "percolation_flag": percolation_flag, "n": n}
+        n_eff = float((np.sum(inv_w) ** 2) / max(float(np.sum(inv_w ** 2)), 1e-12))
+        return inv_w, {"method": "1d_clipped_voronoi", "percolation_flag": percolation_flag, "n": n, "n_eff_voronoi": n_eff}
 
     if d == 2:
         rng = np.random.default_rng(2026)
         pts = arr.copy()
-        # Deterministic micro-jitter only for exact duplicates
         if np.any(nn_dists < 1e-12):
             pts = pts + rng.normal(0.0, 1e-7 * max(med_nn, 1.0), size=pts.shape)
         xmin, ymin = np.min(pts, axis=0) - 0.5 * med_nn
         xmax, ymax = np.max(pts, axis=0) + 0.5 * med_nn
-        # Add 4 mirror-box ghost points so every real cell is bounded before clipping
         span_x = max(xmax - xmin, 1.0)
         span_y = max(ymax - ymin, 1.0)
         ghosts = np.array([
@@ -165,19 +167,19 @@ def clipped_voronoi_weights(
         areas = np.where(np.isfinite(areas) & (areas > 0), areas, med_area)
         areas = np.clip(areas, 1e-6 * max(cap, 1.0), max(cap, 1e-6))
         w = areas / float(np.mean(areas))
-        return w, {"method": "2d_clipped_voronoi", "percolation_flag": percolation_flag, "n": n}
+        n_eff = float((np.sum(w) ** 2) / max(float(np.sum(w ** 2)), 1e-12))
+        return w, {"method": "2d_clipped_voronoi", "percolation_flag": percolation_flag, "n": n, "n_eff_voronoi": n_eff}
 
-    # d >= 3: inverse local kNN density via cKDTree (O(n log n))
     k_use = min(6, n)
     d_k, _ = tree.query(arr, k=k_use)
     radii = np.mean(d_k[:, 1:], axis=1)
     cap = float(np.quantile(radii, cap_quantile))
     radii = np.clip(radii, 1e-6 * max(cap, 1.0), max(cap, 1e-6))
     w = radii / float(np.mean(radii))
-    return w, {"method": f"{d}d_ckdtree_density", "percolation_flag": percolation_flag, "n": n}
+    n_eff = float((np.sum(w) ** 2) / max(float(np.sum(w ** 2)), 1e-12))
+    return w, {"method": f"{d}d_ckdtree_density", "percolation_flag": percolation_flag, "n": n, "n_eff_voronoi": n_eff}
 
 
-# Backward-compatible alias
 voronoi_spatial_weights = clipped_voronoi_weights
 
 
@@ -186,12 +188,7 @@ def _s2o_penalty_factors(
     p: int,
     missing_prior_factor: float = 1.0,
 ) -> Tuple[np.ndarray, int]:
-    """PolyFun-style per-SNP penalty multipliers in [0.5, 1.5] around median |prior|.
-
-    Higher |S2O prior| -> smaller penalty factor (toward 0.5).
-    Lower  |S2O prior| -> larger  penalty factor (toward 1.5).
-    Missing priors receive explicit `missing_prior_factor` (logged via n_missing).
-    """
+    """PolyFun-style per-SNP penalty multipliers in [0.5, 1.5] around median |prior|."""
     if s2o_priors is None:
         return np.ones(p, dtype=float), 0
     if len(s2o_priors) != p:
@@ -212,7 +209,6 @@ def _s2o_penalty_factors(
     for i in range(p):
         if np.isfinite(vals[i]):
             ratio = vals[i] / scale
-            # ratio == 1 -> 1.0; ratio >> 1 -> 0.5; ratio == 0 -> 1.5
             fac = 1.5 - 1.0 * (ratio / (1.0 + ratio))
             factors[i] = float(np.clip(fac, 0.5, 1.5))
     return factors, n_missing
@@ -239,6 +235,14 @@ class WeightFitResult:
     percolation_flag: bool = False
     n_missing_priors: int = 0
     dentist_dropped_indices: List[int] = field(default_factory=list)
+    method: WeightMethod = WeightMethod.HUBER_VORONOI_INDIVIDUAL
+    strength_metric: StrengthMetric = StrengthMetric.CV_SIGNED_SPEARMAN_R2
+    n_eff_voronoi: MaybeFloat = field(
+        default_factory=lambda: MissingSentinel(MissingReason.NOT_EVALUATED, "sample weight diagnostics not evaluated")
+    )
+    cv_pred_r2: MaybeFloat = field(
+        default_factory=lambda: MissingSentinel(MissingReason.NOT_EVALUATED, "CV predictive R^2 not evaluated")
+    )
     rubric: DocumentaryRubric = field(
         default_factory=lambda: DocumentaryRubric(
             claim_scope="Cis-regulatory weight estimation (Stage 1)",
@@ -291,26 +295,22 @@ class HuberVoronoiWeightFitter:
         n, p = X.shape
         sw = sample_weights / max(float(np.sum(sample_weights)), 1e-12)
 
-        # Standardize X internally for scale-equivariant penalties
         x_mean = np.sum(sw[:, None] * X, axis=0)
         Xc = X - x_mean[None, :]
         x_sd = np.sqrt(np.maximum(np.sum(sw[:, None] * (Xc ** 2), axis=0), 1e-12))
         Xs = Xc / x_sd[None, :]
 
-        # Initialize intercept at weighted median of y; w = 0
         b0 = float(np.median(y))
         w = np.zeros(p, dtype=float)
         z = w.copy()
         b_z = b0
         t_k = 1.0
 
-        # Initial residual scale from MAD of centered y; refined via IRLS residual MAD
         r0 = y - b0
         s0 = robust_mad_scale(r0)
         scale = float(s0) if not is_missing(s0) else float(max(np.std(r0), 1e-3))
         delta = max(self.huber_k * scale, 1e-3)
 
-        # Lipschitz constant of Huber + L2 gradient on standardized Xs
         smax = float(np.linalg.norm(np.sqrt(sw)[:, None] * Xs, ord=2))
         L_lip = max(smax * smax + self.lambda2 * float(np.max(pen_factors)) + 1.0, 1e-3)
         step = 1.0 / L_lip
@@ -322,7 +322,6 @@ class HuberVoronoiWeightFitter:
         for it in range(1, self.max_iter + 1):
             n_iter = it
             resid = Xs @ z + b_z - y
-            # Update residual scale periodically via IRLS MAD (Huber proposal 2 style)
             if it in (10, 30, 80):
                 s_new = robust_mad_scale(resid)
                 if not is_missing(s_new):
@@ -335,7 +334,6 @@ class HuberVoronoiWeightFitter:
             w_next = _soft_threshold(z - step * grad_w, step * l1_vec)
             b_next = b_z - step * grad_b
 
-            # Adaptive FISTA restart on gradient-momentum misalignment
             if float(np.dot(z - w_next, w_next - w)) > 0.0:
                 t_next = 1.0
                 z = w_next.copy()
@@ -352,7 +350,6 @@ class HuberVoronoiWeightFitter:
             if rel < self.tol:
                 break
 
-        # Compute KKT residual in standardized coordinates
         final_resid = Xs @ w + b0 - y
         psi_f = np.clip(final_resid, -delta, delta)
         grad_f = Xs.T @ (sw * psi_f) + l2_vec * w
@@ -360,7 +357,6 @@ class HuberVoronoiWeightFitter:
         kkt_res = float(np.max(kkt_w)) if p > 0 else 0.0
         outlier_frac = float(np.mean(np.abs(final_resid) > delta))
 
-        # Back-transform to original X scale
         w_orig = w / x_sd
         b_orig = b0 - float(np.dot(x_mean, w_orig))
         return w_orig, b_orig, delta, n_iter, kkt_res, outlier_frac
@@ -381,6 +377,7 @@ class HuberVoronoiWeightFitter:
         if X_arr.ndim != 2 or y_arr.ndim != 1 or X_arr.shape[0] != y_arr.shape[0]:
             raise ValueError("X must be (n, p) and y must be (n,).")
         n, p = X_arr.shape
+        fit_method = WeightMethod.HUBER_VORONOI_INDIVIDUAL if coords is not None else WeightMethod.ELASTIC_NET_INDIVIDUAL
         if n < 5 or p < 1:
             return WeightFitResult(
                 weights=MissingSentinel(MissingReason.UNDERPOWERED_REFERENCE, f"n={n}, p={p} too small"),
@@ -395,26 +392,32 @@ class HuberVoronoiWeightFitter:
                 f_stat=MissingSentinel(MissingReason.NOT_EVALUATED, "fit skipped"),
                 passes_predictivity_gate=MissingSentinel(MissingReason.NOT_EVALUATED, "fit skipped"),
                 lasso_rate_bound=MissingSentinel(MissingReason.NOT_EVALUATED, "fit skipped"),
+                method=fit_method,
+                strength_metric=StrengthMetric.CV_SIGNED_SPEARMAN_R2,
+                n_eff_voronoi=MissingSentinel(MissingReason.UNDERPOWERED_REFERENCE, f"n={n} too small"),
+                cv_pred_r2=MissingSentinel(MissingReason.NOT_EVALUATED, "fit skipped"),
             )
 
         if coords is not None:
             sw, v_info = clipped_voronoi_weights(coords, sections=sections)
             perc_flag = bool(v_info.get("percolation_flag", False))
+            n_eff_voronoi: MaybeFloat = float((np.sum(sw) ** 2) / max(float(np.sum(sw ** 2)), 1e-12))
         else:
             sw = np.ones(n, dtype=float)
             perc_flag = False
+            n_eff_voronoi = float(n)
 
         pen_factors, n_miss_priors = _s2o_penalty_factors(s2o_priors, p)
         w, b0, delta, n_iter, kkt_res, out_frac = self._fit_huber_fista_core(X_arr, y_arr, sw, pen_factors)
 
         cv_pearson_r2: MaybeFloat = MissingSentinel(MissingReason.NOT_EVALUATED, "CV disabled")
         cv_spear_r2: MaybeFloat = MissingSentinel(MissingReason.NOT_EVALUATED, "CV disabled")
+        cv_pred_r2: MaybeFloat = MissingSentinel(MissingReason.NOT_EVALUATED, "CV disabled")
         cv_p: MaybeFloat = MissingSentinel(MissingReason.NOT_EVALUATED, "CV disabled")
         f_stat: MaybeFloat = MissingSentinel(MissingReason.NOT_EVALUATED, "CV disabled")
         passes_gate: Union[bool, MissingSentinel] = MissingSentinel(MissingReason.NOT_EVALUATED, "CV disabled")
 
         if run_cv and n >= max(self.cv_folds * 2, 10):
-            # Grouped (donor) folds when group_ids is provided to prevent donor leakage
             if group_ids is not None:
                 g_arr = np.asarray(list(group_ids))
                 uniq_g = np.unique(g_arr)
@@ -438,12 +441,19 @@ class HuberVoronoiWeightFitter:
 
                 valid_cv = np.isfinite(preds) & np.isfinite(y_arr)
                 if np.sum(valid_cv) >= 5 and np.std(preds[valid_cv]) > 1e-12 and np.std(y_arr[valid_cv]) > 1e-12:
-                    pr, pp = pearsonr(y_arr[valid_cv], preds[valid_cv])
-                    sr, sp_val = spearmanr(y_arr[valid_cv], preds[valid_cv])
+                    yv = y_arr[valid_cv]
+                    pv = preds[valid_cv]
+                    pr, _ = pearsonr(yv, pv)
+                    sr, sp_val = spearmanr(yv, pv)
                     cv_pearson_r2 = float(np.sign(pr) * (pr ** 2))
                     cv_spear_r2 = float(np.sign(sr) * (sr ** 2))
+                    sst = float(np.sum((yv - np.mean(yv)) ** 2))
+                    if sst > 1e-12:
+                        sse = float(np.sum((yv - pv) ** 2))
+                        cv_pred_r2 = float(1.0 - sse / sst)
+                    else:
+                        cv_pred_r2 = MissingSentinel(MissingReason.DEGENERATE_GEOMETRY, "zero y variance in CV")
                     cv_p = float(sp_val)
-                    # Outlier-robust Spearman predictivity gate; F-stat derived from non-negative R^2
                     r2_pos = max(float(cv_spear_r2), 0.0)
                     k_active = max(int(np.sum(np.abs(w) > 1e-8)), 1)
                     dof2 = max(int(np.sum(valid_cv)) - k_active - 1, 1)
@@ -452,6 +462,7 @@ class HuberVoronoiWeightFitter:
                 else:
                     cv_pearson_r2 = MissingSentinel(MissingReason.DEGENERATE_GEOMETRY, "zero-variance CV predictions")
                     cv_spear_r2 = MissingSentinel(MissingReason.DEGENERATE_GEOMETRY, "zero-variance CV predictions")
+                    cv_pred_r2 = MissingSentinel(MissingReason.DEGENERATE_GEOMETRY, "zero-variance CV predictions")
                     cv_p = MissingSentinel(MissingReason.DEGENERATE_GEOMETRY, "zero-variance CV predictions")
                     f_stat = MissingSentinel(MissingReason.DEGENERATE_GEOMETRY, "zero-variance CV predictions")
                     passes_gate = False
@@ -474,6 +485,10 @@ class HuberVoronoiWeightFitter:
             lasso_rate_bound=lasso_rate,
             percolation_flag=perc_flag,
             n_missing_priors=n_miss_priors,
+            method=fit_method,
+            strength_metric=StrengthMetric.CV_SIGNED_SPEARMAN_R2,
+            n_eff_voronoi=n_eff_voronoi,
+            cv_pred_r2=cv_pred_r2,
         )
 
     def fit_summary(
@@ -506,13 +521,16 @@ class HuberVoronoiWeightFitter:
                 f_stat=MissingSentinel(MissingReason.NOT_EVALUATED, "summary mode"),
                 passes_predictivity_gate=MissingSentinel(MissingReason.NOT_EVALUATED, "summary mode"),
                 lasso_rate_bound=MissingSentinel(MissingReason.NOT_EVALUATED, "0 observed SNPs"),
+                method=WeightMethod.SUMMARY_FISTA,
+                strength_metric=StrengthMetric.UNAVAILABLE,
+                n_eff_voronoi=MissingSentinel(MissingReason.NOT_EVALUATED, "summary mode"),
+                cv_pred_r2=MissingSentinel(MissingReason.NOT_EVALUATED, "summary mode"),
             )
 
         obs_idx = np.where(obs_mask)[0]
         z_obs = np.array([float(z_eqtl[i]) for i in obs_idx], dtype=float)
         R_obs = 0.5 * (R[np.ix_(obs_idx, obs_idx)] + R[np.ix_(obs_idx, obs_idx)].T)
 
-        # O(p^3) iterative precision-matrix DENTIST filter (replaces O(p^4) loop)
         dropped_orig: List[int] = []
         if dentist_z_thresh is not None and len(z_obs) >= 4:
             keep_local = np.ones(len(z_obs), dtype=bool)
@@ -522,8 +540,6 @@ class HuberVoronoiWeightFitter:
                 zk = z_obs[kl_idx]
                 Omega = np.linalg.inv(Rk + float(dentist_ridge) * np.eye(len(kl_idx)))
                 diag_om = np.maximum(np.diag(Omega), 1e-12)
-                # Leave-one-out residual r_j = (Omega z)_j / Omega_jj; var = 1 / Omega_jj
-                # Standardized DENTIST test stat: t_j = (Omega z)_j / sqrt(Omega_jj)
                 t_stat = (Omega @ zk) / np.sqrt(diag_om)
                 worst = int(np.argmax(np.abs(t_stat)))
                 if abs(float(t_stat[worst])) > float(dentist_z_thresh):
@@ -551,11 +567,14 @@ class HuberVoronoiWeightFitter:
                 passes_predictivity_gate=MissingSentinel(MissingReason.NOT_EVALUATED, "summary mode"),
                 lasso_rate_bound=MissingSentinel(MissingReason.NOT_EVALUATED, "fit failed"),
                 dentist_dropped_indices=dropped_orig,
+                method=WeightMethod.SUMMARY_FISTA,
+                strength_metric=StrengthMetric.UNAVAILABLE,
+                n_eff_voronoi=MissingSentinel(MissingReason.NOT_EVALUATED, "summary mode"),
+                cv_pred_r2=MissingSentinel(MissingReason.NOT_EVALUATED, "summary mode"),
             )
 
         pen_all, n_miss_priors = _s2o_penalty_factors(s2o_priors, p)
         pen_obs = pen_all[obs_idx]
-        # Ensure PSD regularization on R_obs
         eigs = np.linalg.eigvalsh(R_obs)
         ridge_floor = max(0.0, -float(eigs[0]) + 1e-3) + 1e-3
         R_reg = R_obs + ridge_floor * np.eye(len(obs_idx))
@@ -610,6 +629,10 @@ class HuberVoronoiWeightFitter:
             lasso_rate_bound=lasso_rate,
             n_missing_priors=n_miss_priors,
             dentist_dropped_indices=dropped_orig,
+            method=WeightMethod.SUMMARY_FISTA,
+            strength_metric=StrengthMetric.UNAVAILABLE,
+            n_eff_voronoi=MissingSentinel(MissingReason.NOT_EVALUATED, "summary mode"),
+            cv_pred_r2=MissingSentinel(MissingReason.NOT_EVALUATED, "summary mode"),
         )
 
 
@@ -670,15 +693,7 @@ def score_l1000_reversal(
     seed: int = 2026,
     sign_convention: str = "legacy_positive",
 ) -> Dict[str, Any]:
-    """Gene-ID-matched Huber-clipped LINCS L1000 reversal score (aligned with cgr_enter, delta=2.0).
-
-    Convention (S9):
-      - Positive reversal_score indicates disease-opposing drug signature (`-disease_z * drug_z > 0`).
-      - Matches by gene ID when dicts are supplied (recommended); raises ValueError on mismatched
-        sequence lengths.
-      - Excludes genes with disease_z == 0 from the denominator.
-      - Computes one-sided permutation p-value preserving the empirical disease sign distribution.
-    """
+    """Gene-ID-matched Huber-clipped LINCS L1000 reversal score (aligned with cgr_enter, delta=2.0)."""
     if sign_convention not in ("legacy_positive", "adr003_negative"):
         raise ValueError(
             f"Unsupported sign_convention {sign_convention!r}; expected 'legacy_positive' or 'adr003_negative'."

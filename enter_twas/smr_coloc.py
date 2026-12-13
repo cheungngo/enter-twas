@@ -1,22 +1,34 @@
-"""Native sparse SMR, HEIDI, Wakefield coloc.abf, and H1->H2 promotion helpers (v1.5.0).
+"""Native sparse SMR, HEIDI, Wakefield coloc.abf, exact 2^K HyPrColoc, and Enter-Coloc contract (v2.0.0).
 
-Enforces BAR_INCREMENT = 0 and strict MissingSentinel (bot_MISS != 0.0) without silent
-zero coercions. Uses O(m * n_ref) unit-vector LD factorization for sparse HEIDI.
+Upgrades for v2.0.0:
+  - TWAS-004: Removes max-pairwise-as-joint fallback in stratify_hyprcoloc_anchor_tier; computes
+    real multi-trait joint PP via compute_hyprcoloc (or MissingSentinel when unavailable) and
+    never labels pairwise-only support as joint multi-trait colocalization.
+  - TWAS-005: Replaces broad `except Exception` in colocalization adapters with narrow
+    `ModuleNotFoundError` handling and explicit `BackendStatus` reporting.
+  - §18: Adds `build_coloc_evidence()` returning the shared `ColocEvidence` transfer contract.
+  - §19: Adds explicit `HeterogeneityStatus` separating absence of detected heterogeneity from
+    shared causality.
 """
 
 from __future__ import annotations
 
+import hashlib
 import itertools
+import json
 import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from scipy.special import logsumexp
-from scipy.stats import chi2, norm
+from scipy.stats import chi2
 
+from .governance import HeterogeneityStatus
 from .types import (
     BAR_INCREMENT,
+    BackendStatus,
+    ColocEvidence,
     DocumentaryRubric,
     LedgerTier,
     MaybeFloat,
@@ -46,6 +58,7 @@ class SMRColocResult:
     tier: LedgerTier
     bar_increment: int = BAR_INCREMENT
     flags: Tuple[str, ...] = ()
+    heterogeneity_status: HeterogeneityStatus = HeterogeneityStatus.NOT_EVALUATED
     rubric: DocumentaryRubric = field(
         default_factory=lambda: DocumentaryRubric(
             claim_scope="Locus-level cis-QTL SMR + HEIDI + Wakefield coloc.abf audit",
@@ -54,6 +67,36 @@ class SMRColocResult:
             evidence_tier="SMR_COLOC_AUDIT",
         )
     )
+
+
+def classify_heidi_status(
+    p_heidi: MaybeFloat,
+    n_heidi: int,
+    *,
+    f_stat: MaybeFloat = MissingSentinel(MissingReason.NOT_EVALUATED, "unprovided"),
+    min_heidi_snps: int = 3,
+    heidi_min: float = 0.05,
+    f_min: float = 10.0,
+    ld_mismatch: bool = False,
+) -> HeterogeneityStatus:
+    """Classify HEIDI heterogeneity explicitly without equating no-heterogeneity to causality (§19)."""
+    if ld_mismatch:
+        return HeterogeneityStatus.LD_MISMATCH
+    if not is_missing(f_stat) and float(f_stat) < f_min:  # type: ignore[arg-type]
+        return HeterogeneityStatus.WEAK_INSTRUMENT
+    if n_heidi < min_heidi_snps:
+        return HeterogeneityStatus.INSUFFICIENT_INSTRUMENTS
+    if isinstance(p_heidi, MissingSentinel):
+        if p_heidi.reason == MissingReason.DEGENERATE_GEOMETRY:
+            return HeterogeneityStatus.INVALID_COVARIANCE
+        if p_heidi.reason == MissingReason.UNDERPOWERED_HEIDI:
+            return HeterogeneityStatus.UNDERPOWERED
+        return HeterogeneityStatus.NOT_EVALUATED
+    if is_missing(p_heidi):
+        return HeterogeneityStatus.NOT_EVALUATED
+    if float(p_heidi) < heidi_min:  # type: ignore[arg-type]
+        return HeterogeneityStatus.HETEROGENEITY_DETECTED
+    return HeterogeneityStatus.NO_HETEROGENEITY_DETECTED
 
 
 def compute_coloc_abf(
@@ -151,6 +194,7 @@ def compute_smr_heidi_sparse(
         return {
             "b_smr": na, "se_smr": na, "z_smr": na, "p_smr": na,
             "f_stat": na, "top_index": None, "n_heidi": 0, "p_heidi": na,
+            "heterogeneity_status": HeterogeneityStatus.INSUFFICIENT_INSTRUMENTS.value,
         }
 
     ze = np.where(valid, be / np.where(valid, se, 1.0), np.nan)
@@ -162,7 +206,6 @@ def compute_smr_heidi_sparse(
     zg_top = float(zg[top_idx])
     f_stat = ze_top ** 2
     b_smr = float(bg[top_idx] / be[top_idx])
-    # Exact Zhu et al. (2016) SMR delta-method variance
     t_smr = (zg_top ** 2 * ze_top ** 2) / max(zg_top ** 2 + ze_top ** 2, 1e-300)
     p_smr = float(chi2.sf(t_smr, df=1))
     z_smr = float(math.copysign(math.sqrt(max(t_smr, 0.0)), b_smr))
@@ -170,7 +213,6 @@ def compute_smr_heidi_sparse(
         abs(b_smr) * math.sqrt((sg[top_idx] / max(abs(bg[top_idx]), 1e-12)) ** 2 + (se[top_idx] / max(abs(be[top_idx]), 1e-12)) ** 2)
     )
 
-    # Sparse O(m * n_ref) correlation with top SNP
     r_top = Xu.T @ Xu[:, top_idx]
     r2_top = r_top ** 2
 
@@ -179,18 +221,13 @@ def compute_smr_heidi_sparse(
     cand_idx = np.flatnonzero(cand_mask)
 
     if cand_idx.size < min_heidi_snps:
+        p_h = MissingSentinel(MissingReason.UNDERPOWERED_HEIDI, f"n_heidi={cand_idx.size} < {min_heidi_snps}")
         return {
-            "b_smr": b_smr,
-            "se_smr": se_smr,
-            "z_smr": z_smr,
-            "p_smr": p_smr,
-            "f_stat": f_stat,
-            "top_index": top_idx,
-            "n_heidi": int(cand_idx.size),
-            "p_heidi": MissingSentinel(MissingReason.UNDERPOWERED_HEIDI, f"n_heidi={cand_idx.size} < {min_heidi_snps}"),
+            "b_smr": b_smr, "se_smr": se_smr, "z_smr": z_smr, "p_smr": p_smr,
+            "f_stat": f_stat, "top_index": top_idx, "n_heidi": int(cand_idx.size), "p_heidi": p_h,
+            "heterogeneity_status": classify_heidi_status(p_h, int(cand_idx.size), f_stat=f_stat, min_heidi_snps=min_heidi_snps).value,
         }
 
-    # Prune candidates in descending |z_eqtl| order with r^2 <= r2_max
     order = cand_idx[np.argsort(np.abs(ze[cand_idx]))[::-1]]
     selected: List[int] = []
     for idx in order:
@@ -203,18 +240,13 @@ def compute_smr_heidi_sparse(
         selected.append(int(idx))
 
     if len(selected) < min_heidi_snps:
+        p_h = MissingSentinel(MissingReason.UNDERPOWERED_HEIDI, f"n_heidi={len(selected)} < {min_heidi_snps}")
         return {
-            "b_smr": b_smr,
-            "se_smr": se_smr,
-            "z_smr": z_smr,
-            "p_smr": p_smr,
-            "f_stat": f_stat,
-            "top_index": top_idx,
-            "n_heidi": len(selected),
-            "p_heidi": MissingSentinel(MissingReason.UNDERPOWERED_HEIDI, f"n_heidi={len(selected)} < {min_heidi_snps}"),
+            "b_smr": b_smr, "se_smr": se_smr, "z_smr": z_smr, "p_smr": p_smr,
+            "f_stat": f_stat, "top_index": top_idx, "n_heidi": len(selected), "p_heidi": p_h,
+            "heterogeneity_status": classify_heidi_status(p_h, len(selected), f_stat=f_stat, min_heidi_snps=min_heidi_snps).value,
         }
 
-    # Build (1 + k) x (1 + k) HEIDI submatrix
     all_idx = [top_idx] + selected
     X_sub = Xu[:, all_idx]
     R_sub = X_sub.T @ X_sub
@@ -225,7 +257,6 @@ def compute_smr_heidi_sparse(
     b_xy = bg[all_idx] / be[all_idx]
     d_vec = b_xy[1:] - b_xy[0]
 
-    # Covariance of d_i = b_xy[i] - b_xy[0] (Zhu et al. 2016)
     v_g = sg[all_idx] ** 2
     v_e = se[all_idx] ** 2
     b_e = be[all_idx]
@@ -238,7 +269,6 @@ def compute_smr_heidi_sparse(
             c_e = rij * math.sqrt(v_e[i] * v_e[j])
             cov_bxy[i, j] = (c_g / (b_e[i] * b_e[j])) + ((b_g[i] * b_g[j]) / ((b_e[i] ** 2) * (b_e[j] ** 2))) * c_e
 
-    # V_d = A Cov(b_xy) A^T where A = [-1_k, I_k]
     A = np.zeros((k, k + 1), dtype=float)
     A[:, 0] = -1.0
     for i in range(k):
@@ -250,7 +280,6 @@ def compute_smr_heidi_sparse(
         p_heidi: MaybeFloat = MissingSentinel(MissingReason.DEGENERATE_GEOMETRY, "zero HEIDI variance")
     else:
         t_heidi = float(np.sum((d_vec ** 2) / diag_vd))
-        # Satterthwaite approximation for correlated sum of chi^2_1
         corr_d = V_d / np.sqrt(np.outer(diag_vd, diag_vd))
         tr_c2 = float(np.sum(corr_d ** 2))
         df_eff = (float(k) ** 2) / max(tr_c2, 1e-12)
@@ -266,6 +295,7 @@ def compute_smr_heidi_sparse(
         "top_index": top_idx,
         "n_heidi": k,
         "p_heidi": p_heidi,
+        "heterogeneity_status": classify_heidi_status(p_heidi, k, f_stat=f_stat, min_heidi_snps=min_heidi_snps).value,
     }
 
 
@@ -284,28 +314,34 @@ def classify_smr_coloc_tier(
     min_heidi_snps: int = 3,
     pph4_min: float = 0.80,
     pip_min: float = 0.50,
+    susie_converged: Optional[bool] = None,
 ) -> Tuple[LedgerTier, Tuple[str, ...]]:
-    """Fail-closed H0 -> H1 -> H2_FINEMAPPED / H2_FINEMAP_COLOC classifier (BAR_INCREMENT = 0)."""
+    """Fail-closed H0 -> H1 -> H2_COLOC_ONLY / H2_FINEMAP_COLOC classifier (SMR_COLOC_V1, BAR_INCREMENT = 0)."""
     flags: List[str] = []
-    if is_missing(p_smr_fdr) or float(p_smr_fdr) > fdr_max:
+    if is_missing(p_smr_fdr) or float(p_smr_fdr) > fdr_max:  # type: ignore[arg-type]
         flags.append("SMR_FDR_NOT_PASS")
         return LedgerTier.H0_NO_EVIDENCE, tuple(flags)
 
-    if is_missing(f_stat) or float(f_stat) < f_min:
+    if is_missing(f_stat) or float(f_stat) < f_min:  # type: ignore[arg-type]
         flags.append("WEAK_INSTRUMENT")
     if ld_quarantined:
         flags.append("LD_KRIGING_MISMATCH")
     if n_heidi < min_heidi_snps or is_missing(p_heidi):
         flags.append("UNDERPOWERED_HEIDI")
-    elif float(p_heidi) < heidi_min:
+    elif float(p_heidi) < heidi_min:  # type: ignore[arg-type]
         flags.append("HEIDI_HET")
-    if is_missing(pp_h4) or float(pp_h4) < pph4_min:
+    if is_missing(pp_h4) or float(pp_h4) < pph4_min:  # type: ignore[arg-type]
         flags.append("LOW_COLOC")
 
     if flags:
         return LedgerTier.H1_ASSOCIATION, tuple(flags)
 
-    pip_pass = (not is_missing(susie_pip)) and (float(susie_pip) >= pip_min) and (susie_in_pure_cs is not False)
+    pip_pass = (
+        (not is_missing(susie_pip))
+        and (float(susie_pip) >= pip_min)  # type: ignore[arg-type]
+        and (susie_in_pure_cs is not False)
+        and (susie_converged is not False)
+    )
     if pip_pass:
         return LedgerTier.H2_FINEMAP_COLOC, ()
     return LedgerTier.H2_COLOC_ONLY, ()
@@ -322,17 +358,15 @@ def compute_hyprcoloc(
     p_single: float = 1e-4,
     p_conditional: float = 0.02,
 ) -> Dict[str, Any]:
-    """Multi-trait Bayesian colocalization (HyPrColoc) with exact 2^K subset-lattice denominator.
-
-    Delegates to ``enter_core.coloc.compute_hyprcoloc`` when wired (narrow ImportError)
-    and uses the exact matching 2^K subset-lattice denominator when standalone.
-    """
+    """Multi-trait Bayesian colocalization (HyPrColoc) with exact 2^K subset-lattice denominator."""
     from ._compat import ENTER_CORE_WIRED
 
     if ENTER_CORE_WIRED:
         try:
             from enter_core.coloc import compute_hyprcoloc as _ec_hc
-        except ImportError:
+        except ModuleNotFoundError as exc:
+            if exc.name and exc.name.split(".")[0] != "enter_core":
+                raise
             _ec_hc = None
         if _ec_hc is not None:
             out = _ec_hc(
@@ -359,6 +393,8 @@ def compute_hyprcoloc(
                 "candidate_PP": out.candidate_pp.unwrap()
                 if not out.candidate_pp.is_missing
                 else MissingSentinel(MissingReason.NOT_EVALUATED, "hyprcoloc_missing"),
+                "backend": "enter_core",
+                "exact_inference": out.n_traits <= 12,
                 "bar_increment": BAR_INCREMENT,
             }
 
@@ -374,6 +410,8 @@ def compute_hyprcoloc(
             "PP_regional": miss,
             "candidate_snp": None,
             "candidate_PP": miss,
+            "backend": "standalone",
+            "exact_inference": False,
             "bar_increment": BAR_INCREMENT,
         }
     ok = np.all(np.isfinite(B), axis=0) & np.all(np.isfinite(S) & (S > 0.0), axis=0)
@@ -388,6 +426,8 @@ def compute_hyprcoloc(
             "PP_regional": miss,
             "candidate_snp": None,
             "candidate_PP": miss,
+            "backend": "standalone",
+            "exact_inference": False,
             "bar_increment": BAR_INCREMENT,
         }
     B_ok, S_ok = B[:, idx], S[:, idx]
@@ -416,7 +456,8 @@ def compute_hyprcoloc(
         lh_ind = float(np.sum(log_p1 + per_trait_lse))
 
     subset_logs: List[float] = []
-    if k_traits <= 12:
+    exact_lattice = k_traits <= 12
+    if exact_lattice:
         for size in range(1, k_traits):
             prior_s = log_p1 + (size - 1) * log_pc
             for comb in itertools.combinations(range(k_traits), size):
@@ -440,6 +481,8 @@ def compute_hyprcoloc(
         "PP_regional": round(float(math.exp(_lse(np.array([lh_sh, lh_ind])) - den)), 6),
         "candidate_snp": snps_ok[ti],
         "candidate_PP": round(float(sp[ti]), 6),
+        "backend": "standalone",
+        "exact_inference": exact_lattice,
         "bar_increment": BAR_INCREMENT,
     }
 
@@ -451,9 +494,26 @@ def stratify_hyprcoloc_anchor_tier(
     anchor_trait: str,
     min_coloc_pph4: float = 0.80,
 ) -> dict[str, Any]:
-    """Stratify multi-trait HyPrColoc against anchor-disease pairwise PP.H4 (including HDL/LDL/TG)."""
+    """Stratify multi-trait HyPrColoc against anchor-disease pairwise PP.H4.
+
+    TWAS-004 & TWAS-005 fix:
+      - Catches only narrow ModuleNotFoundError for optional enter_core backend.
+      - Standalone path computes genuine multi-trait joint PP via compute_hyprcoloc
+        (never substituting max pairwise PP.H4 for joint_pp!) and clearly separates
+        JOINT_AND_PAIRWISE_SUPPORTED vs PAIRWISE_SUPPORT_ONLY.
+    """
+    if anchor_trait not in betas_by_trait or anchor_trait not in ses_by_trait:
+        raise KeyError(f"anchor_trait {anchor_trait!r} missing from betas_by_trait/ses_by_trait.")
+
+    _core_strat = None
     try:
         from enter_core.coloc.hyprcoloc import stratify_hyprcoloc_tier as _core_strat
+    except ModuleNotFoundError as exc:
+        if exc.name and exc.name.split(".")[0] != "enter_core":
+            raise
+        _core_strat = None
+
+    if _core_strat is not None:
         out = _core_strat(betas_by_trait, ses_by_trait, anchor_trait=anchor_trait, min_coloc_pph4=min_coloc_pph4)
         return {
             "anchor_trait": out.anchor_trait,
@@ -464,33 +524,75 @@ def stratify_hyprcoloc_anchor_tier(
             "joint_pass": out.joint_pass,
             "pairwise_anchor_pass": out.pairwise_anchor_pass,
             "tier": out.tier,
+            "interpretation": (
+                "JOINT_AND_PAIRWISE_SUPPORTED"
+                if (out.joint_pass and out.pairwise_anchor_pass)
+                else ("PAIRWISE_SUPPORT_ONLY" if out.pairwise_anchor_pass else "INSUFFICIENT_COLOC_SUPPORT")
+            ),
+            "backend": "enter_core",
+            "backend_status": BackendStatus.SUCCESS.value,
         }
-    except Exception:  # noqa: BLE001
-        b_a = np.asarray(betas_by_trait[anchor_trait], dtype=np.float64)
-        s_a = np.asarray(ses_by_trait[anchor_trait], dtype=np.float64)
-        pw: dict[str, float] = {}
-        best_t: str | None = None
-        best_v = float("-inf")
-        for t, bt in betas_by_trait.items():
-            if t == anchor_trait:
-                continue
-            res = compute_coloc_abf(b_a, s_a, np.asarray(bt, dtype=np.float64), np.asarray(ses_by_trait[t], dtype=np.float64))
-            pph4 = float(res["pp_h4"]) if isinstance(res, dict) and "pp_h4" in res else float("nan")
-            pw[t] = pph4
-            if math.isfinite(pph4) and pph4 > best_v:
-                best_v = pph4
+
+    # Standalone path: compute pairwise PP.H4 against anchor AND genuine multi-trait joint PP
+    b_a = np.asarray(betas_by_trait[anchor_trait], dtype=np.float64)
+    s_a = np.asarray(ses_by_trait[anchor_trait], dtype=np.float64)
+    pw: dict[str, MaybeFloat] = {}
+    best_t: Optional[str] = None
+    best_v: Optional[float] = None
+
+    trait_order = [anchor_trait] + [t for t in betas_by_trait if t != anchor_trait]
+    for t in trait_order[1:]:
+        res = compute_coloc_abf(b_a, s_a, np.asarray(betas_by_trait[t], dtype=np.float64), np.asarray(ses_by_trait[t], dtype=np.float64))
+        pph4_val = res["pp_h4"]
+        pw[t] = pph4_val
+        if not is_missing(pph4_val):
+            fv = float(pph4_val)  # type: ignore[arg-type]
+            if best_v is None or fv > best_v:
+                best_v = fv
                 best_t = t
-        pw_pass = math.isfinite(best_v) and best_v >= min_coloc_pph4
-        return {
-            "anchor_trait": anchor_trait,
-            "joint_pp": best_v,
-            "pairwise_pph4": pw,
-            "max_anchor_pairwise_pph4": best_v,
-            "best_secondary_trait": best_t,
-            "joint_pass": pw_pass,
-            "pairwise_anchor_pass": pw_pass,
-            "tier": "H2_CERTIFIED_ANCHOR_TRAIT" if pw_pass else "H1_SUGGESTIVE",
-        }
+
+    max_pw: MaybeFloat = (
+        best_v
+        if best_v is not None
+        else MissingSentinel(MissingReason.INSUFFICIENT_INSTRUMENTS, "no evaluable pairwise traits")
+    )
+    pw_pass = (best_v is not None) and (best_v >= min_coloc_pph4)
+
+    # Genuine multi-trait joint posterior (never max pairwise!)
+    if len(trait_order) >= 2:
+        B_mat = np.vstack([np.asarray(betas_by_trait[t], dtype=np.float64) for t in trait_order])
+        S_mat = np.vstack([np.asarray(ses_by_trait[t], dtype=np.float64) for t in trait_order])
+        snps = [f"SNP_{i}" for i in range(B_mat.shape[1])]
+        hc = compute_hyprcoloc(B_mat, S_mat, snps, trait_order)
+        joint_pp: MaybeFloat = hc["PP_coloc"]
+    else:
+        joint_pp = MissingSentinel(MissingReason.JOINT_BACKEND_UNAVAILABLE, "fewer than 2 traits for joint coloc")
+
+    joint_pass: Optional[bool] = None if is_missing(joint_pp) else bool(float(joint_pp) >= min_coloc_pph4)  # type: ignore[arg-type]
+
+    if joint_pass is True and pw_pass:
+        interpretation = "JOINT_AND_PAIRWISE_SUPPORTED"
+        tier = "H2_CERTIFIED_ANCHOR_TRAIT"
+    elif pw_pass:
+        interpretation = "PAIRWISE_SUPPORT_ONLY"
+        tier = "H2_CERTIFIED_ANCHOR_TRAIT"
+    else:
+        interpretation = "INSUFFICIENT_COLOC_SUPPORT"
+        tier = "H1_SUGGESTIVE"
+
+    return {
+        "anchor_trait": anchor_trait,
+        "joint_pp": joint_pp,
+        "pairwise_pph4": pw,
+        "max_anchor_pairwise_pph4": max_pw,
+        "best_secondary_trait": best_t,
+        "joint_pass": joint_pass,
+        "pairwise_anchor_pass": pw_pass,
+        "tier": tier,
+        "interpretation": interpretation,
+        "backend": "standalone_exact_2k",
+        "backend_status": BackendStatus.SUCCESS.value,
+    }
 
 
 def escalate_locus_to_enter_coloc(
@@ -506,10 +608,17 @@ def escalate_locus_to_enter_coloc(
     is_mhc: bool = False,
     min_coloc_pph4: float = 0.80,
 ) -> dict[str, Any]:
-    """Escalate an Enter-TWAS locus directly to enter-coloc>=1.1.0 when installed."""
+    """Escalate an Enter-TWAS locus directly to enter-coloc>=1.1.0 when installed (narrow ImportError only)."""
+    from_enter_twas_locus = None
     try:
         from enter_coloc.pipeline import from_enter_twas_locus
-        return from_enter_twas_locus(
+    except ModuleNotFoundError as exc:
+        if exc.name and exc.name.split(".")[0] != "enter_coloc":
+            raise
+        from_enter_twas_locus = None
+
+    if from_enter_twas_locus is not None:
+        out = from_enter_twas_locus(
             locus_id=locus_id,
             betas_by_trait=betas_by_trait,
             ses_by_trait=ses_by_trait,
@@ -521,13 +630,67 @@ def escalate_locus_to_enter_coloc(
             is_mhc=is_mhc,
             min_coloc_pph4=min_coloc_pph4,
         )
-    except Exception:  # noqa: BLE001
-        return {
-            "locus_id": locus_id,
-            "enter_core_wired": False,
-            "enter_coloc_available": False,
-            "coloc_stratified": stratify_hyprcoloc_anchor_tier(
-                betas_by_trait, ses_by_trait, anchor_trait=anchor_trait, min_coloc_pph4=min_coloc_pph4
-            ),
-            "ld_decoupling_audit": None,
-        }
+        if isinstance(out, dict):
+            out.setdefault("backend_status", BackendStatus.SUCCESS.value)
+        return out
+
+    return {
+        "locus_id": locus_id,
+        "enter_core_wired": False,
+        "enter_coloc_available": False,
+        "backend_status": BackendStatus.NOT_INSTALLED.value,
+        "coloc_stratified": stratify_hyprcoloc_anchor_tier(
+            betas_by_trait, ses_by_trait, anchor_trait=anchor_trait, min_coloc_pph4=min_coloc_pph4
+        ),
+        "ld_decoupling_audit": None,
+    }
+
+
+def build_coloc_evidence(
+    *,
+    locus_id: str,
+    b_eqtl: np.ndarray,
+    se_eqtl: np.ndarray,
+    b_gwas: np.ndarray,
+    se_gwas: np.ndarray,
+    trait_ids: Tuple[str, str] = ("eQTL", "GWAS"),
+    variant_ids: Optional[Sequence[str]] = None,
+    ld_status: str = "LD_NOT_EVALUATED",
+    sensitivity_status: str = "NOT_EVALUATED",
+    min_pph4: float = 0.80,
+) -> ColocEvidence:
+    """Build a canonical ColocEvidence transfer object for Enter-TWAS <-> Enter-Coloc interop (§18)."""
+    res = compute_coloc_abf(b_eqtl, se_eqtl, b_gwas, se_gwas)
+    v_ids = list(variant_ids) if variant_ids is not None else [f"SNP_{i}" for i in range(len(b_eqtl))]
+    v_hash = hashlib.sha256(json.dumps(v_ids, separators=(",", ":")).encode("utf-8")).hexdigest()
+    pp_h4 = res["pp_h4"]
+    promo = (not is_missing(pp_h4)) and (float(pp_h4) >= min_pph4)  # type: ignore[arg-type]
+    digest_payload = {
+        "locus_id": locus_id,
+        "trait_ids": list(trait_ids),
+        "variant_universe_hash": v_hash,
+        "pp_h4": pp_h4.to_dict() if isinstance(pp_h4, MissingSentinel) else float(pp_h4),
+        "ld_status": ld_status,
+    }
+    r_hash = hashlib.sha256(json.dumps(digest_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return ColocEvidence(
+        schema_version="2.0",
+        locus_id=locus_id,
+        method_id="wakefield_coloc_abf",
+        method_version="2.0.0",
+        backend="standalone",
+        trait_ids=trait_ids,
+        variant_universe_hash=v_hash,
+        pp_h0=res["pp_h0"],
+        pp_h1=res["pp_h1"],
+        pp_h2=res["pp_h2"],
+        pp_h3=res["pp_h3"],
+        pp_h4=pp_h4,
+        joint_pp=MissingSentinel(MissingReason.NOT_EVALUATED, "pairwise coloc.abf only; multi-trait joint not run"),
+        exact_inference=True,
+        likelihood_assumptions=("single_causal_variant_per_trait", "wakefield_abf_log_space"),
+        ld_status=ld_status,
+        sensitivity_status=sensitivity_status,
+        promotion_eligible=promo,
+        result_hash=r_hash,
+    )

@@ -1,8 +1,9 @@
-"""Enter-TWAS v1.6.0: Auditable, Zero-Imputation Multi-Omic TWAS Framework.
+"""Enter-TWAS v2.0.0: Auditable, Missingness-Aware Multi-Omic TWAS Framework.
 
 Runs cleanly standalone (zero unhosted PyPI dependencies) and automatically wires onto
-`enter-core>=0.2.0` when installed. Experimental diagnostics (BHV CAT(0) curvature,
-TAP spin-glass jamming) are quarantined in `enter_twas.experimental` (ADR-005).
+`enter-core>=0.6.0` and `enter-coloc>=1.1.0` when installed. Experimental diagnostics
+(BHV CAT(0) curvature, TAP spin-glass jamming) are quarantined in `enter_twas.experimental`
+(ADR-005).
 """
 
 from __future__ import annotations
@@ -25,13 +26,34 @@ from .cat0 import CrossAncestryResult, deattenuated_corr
 from .finemap import (
     BlockFineMapResult,
     CredibleSet,
+    GeneSNPAmbiguityReport,
+    GroupPriorFit,
+    JointDesignAudit,
+    RejectedCredibleSet,
     TowerCutJointSuSiE,
     conditional_pathway_drop_block,
     fit_low_rank_susie_rss,
+    joint_matvec,
+    plan_resources,
     susie_rss_eb_multi_ancestry,
 )
-from .smr_coloc import SMRColocResult, classify_smr_coloc_tier, compute_coloc_abf, compute_hyprcoloc, compute_smr_heidi_sparse
-from .genesets import GeneSetEngine, GeneSetRecord
+from .genesets import GeneSetEngine, GeneSetRecord, evaluate_sets_logo_oos
+from .governance import (
+    EVIDENCE_POLICIES,
+    AssociationStatus,
+    EvidencePolicy,
+    FineMappingStatus,
+    HeterogeneityStatus,
+    MolecularInterpretation,
+    ColocStatus,
+    compute_resolution_rates,
+    evaluate_lattice_decision,
+    generate_release_readiness,
+    get_evidence_policy,
+    one_sided_upper_bound,
+    summary_mode_evidence_ceiling,
+    verify_evidence_lattice_exhaustive,
+)
 from .io import (
     check_deletion_trace_overlap,
     check_sample_complexity,
@@ -50,31 +72,61 @@ from .io import (
 from .ld_audit import (
     FramePerturbLDMonitor,
     LDAuditResult,
-    cauchy_acat,
-    detect_allele_swapped_snps,
     afr_ld_decoupling_index,
     align_allele_sign,
+    cauchy_acat,
+    detect_allele_swapped_snps,
     kriging_ld_eps_op_coupled,
     liji_effective_tests,
     read_plink_ld_matrix,
     twas_ld_sensitivity,
 )
-from .ledger import DualLedgerExporter, LedgerRecord, atomic_write_text
+from .ledger import (
+    DualLedgerExporter,
+    LedgerRecord,
+    atomic_write_text,
+    compare_ledgers,
+    render_html_report,
+)
 from .pipeline import EnterTWASPipeline, PipelineOutput
+from .smr_coloc import (
+    SMRColocResult,
+    build_coloc_evidence,
+    classify_heidi_status,
+    classify_smr_coloc_tier,
+    compute_coloc_abf,
+    compute_hyprcoloc,
+    compute_smr_heidi_sparse,
+    escalate_locus_to_enter_coloc,
+    stratify_hyprcoloc_anchor_tier,
+)
 from .types import (
     BAR_INCREMENT,
     EPISTEMIC_LOCK_STATEMENT,
+    BackendStatus,
     BiologicalCone,
+    ColocEvidence,
     DocumentaryRubric,
+    FitStatus,
+    GeneStatistic,
     H3ClinicalEvidence,
     LDBlockInput,
+    LDEvidence,
     LedgerTier,
     MaybeFloat,
     MissingReason,
     MissingSentinel,
+    MultiBlockGenePolicy,
+    ResourcePlan,
     RunConfig,
     SentinelArray,
+    StrengthMetric,
     TypedEffect,
+    ValidationLevel,
+    VariantKey,
+    WeightMatrix,
+    WeightMethod,
+    WeightModel,
     is_missing,
     lift,
 )
@@ -88,7 +140,7 @@ from .weights import (
     score_l1000_reversal,
 )
 
-__version__ = "1.8.0"
+__version__ = "2.0.0"
 
 ENTER_CORE_COMPAT = {
     "version": __version__,
@@ -107,17 +159,41 @@ __all__ = [
     "ENTER_CORE_COMPAT",
     "BAR_INCREMENT",
     "EPISTEMIC_LOCK_STATEMENT",
+    "AssociationStatus",
+    "BackendStatus",
     "BiologicalCone",
+    "ColocEvidence",
+    "ColocStatus",
     "DocumentaryRubric",
+    "EVIDENCE_POLICIES",
+    "EvidencePolicy",
+    "FineMappingStatus",
+    "FitStatus",
+    "GeneSNPAmbiguityReport",
+    "GeneStatistic",
+    "GroupPriorFit",
     "H3ClinicalEvidence",
+    "HeterogeneityStatus",
+    "JointDesignAudit",
     "LDBlockInput",
+    "LDEvidence",
     "LedgerTier",
     "MaybeFloat",
     "MissingReason",
     "MissingSentinel",
+    "MolecularInterpretation",
+    "MultiBlockGenePolicy",
+    "RejectedCredibleSet",
+    "ResourcePlan",
     "RunConfig",
     "SentinelArray",
+    "StrengthMetric",
     "TypedEffect",
+    "ValidationLevel",
+    "VariantKey",
+    "WeightMatrix",
+    "WeightMethod",
+    "WeightModel",
     "is_missing",
     "lift",
     "audit_package_ast",
@@ -142,19 +218,35 @@ __all__ = [
     "CredibleSet",
     "TowerCutJointSuSiE",
     "fit_low_rank_susie_rss",
+    "joint_matvec",
+    "plan_resources",
     "SMRColocResult",
+    "build_coloc_evidence",
+    "classify_heidi_status",
     "compute_coloc_abf",
     "compute_smr_heidi_sparse",
     "classify_smr_coloc_tier",
+    "escalate_locus_to_enter_coloc",
+    "stratify_hyprcoloc_anchor_tier",
     "CrossAncestryResult",
     "deattenuated_corr",
     "GeneSetEngine",
     "GeneSetRecord",
+    "evaluate_sets_logo_oos",
     "DualLedgerExporter",
     "LedgerRecord",
     "atomic_write_text",
+    "compare_ledgers",
+    "render_html_report",
     "EnterTWASPipeline",
     "PipelineOutput",
+    "compute_resolution_rates",
+    "evaluate_lattice_decision",
+    "generate_release_readiness",
+    "get_evidence_policy",
+    "one_sided_upper_bound",
+    "summary_mode_evidence_ceiling",
+    "verify_evidence_lattice_exhaustive",
     "check_deletion_trace_overlap",
     "check_sample_complexity",
     "harmonise_alleles",
