@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "enter-twas"
-version = "2.0.0"
-description = "Auditable, missingness-aware multi-omic TWAS framework with Huber-Voronoi weights, operator-norm LD audit, BH-screened group-prior EB SuSiE-RSS, formal evidence governance, and deterministic dual-ledger provenance (standalone + enter-core>=0.6.0 / enter-coloc>=1.1.0 compatible)."
+version = "2.1.0"
+description = "Auditable, missingness-aware multi-omic TWAS framework with Huber-Voronoi weights, operator-norm LD audit, BH-screened group-prior EB SuSiE-RSS, formal evidence governance, and deterministic dual-ledger provenance (standalone + enter-core>=1.1.0 / enter-coloc>=1.1.0 compatible)."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-core = ["enter-core>=0.6.0"]
+core = ["enter-core>=1.1.0"]
 coloc = ["enter-coloc>=1.1.0"]
 dev = ["pytest>=8.0"]
 

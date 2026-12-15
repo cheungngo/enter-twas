@@ -86,11 +86,11 @@ def _make_causal_block(
 
 class TestEnterTWASv200Upgrades(unittest.TestCase):
     def test_version_and_invariants_sync(self) -> None:
-        self.assertEqual(enter_twas.__version__, "2.0.0")
-        self.assertEqual(RunConfig().package_version, "2.0.0")
+        self.assertEqual(enter_twas.__version__, "2.1.0")
+        self.assertEqual(RunConfig().package_version, "2.1.0")
         self.assertEqual(BAR_INCREMENT, 0)
         pyproject_txt = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "2.0.0"', pyproject_txt)
+        self.assertIn('version = "2.1.0"', pyproject_txt)
 
     def test_twas_001_comparator_ld_gate_forwarded_by_pipeline(self) -> None:
         blk_no_alt = _make_causal_block(with_alt_ld=False)
@@ -327,14 +327,14 @@ class TestEnterTWASv200Upgrades(unittest.TestCase):
         self.assertLess(u95, 0.035)
 
         readiness = generate_release_readiness(
-            release_version="2.0.0",
+            release_version="2.1.0",
             lattice_report=audit,
             ast_violations=0,
             unit_tests_passed=True,
             config_propagation_passed=True,
             ledger_replay_passed=True,
         )
-        self.assertEqual(readiness["release"], "2.0.0")
+        self.assertEqual(readiness["release"], "2.1.0")
         self.assertEqual(readiness["release_decision"], "GO_CANDIDATE")
 
     def test_metamorphic_weight_scaling_and_variant_permutation(self) -> None:
