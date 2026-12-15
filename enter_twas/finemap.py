@@ -122,7 +122,8 @@ def plan_resources(
     """Estimate peak dense FP64 memory (8 * (p+g)^2 bytes per block) and select execution mode (§29.3)."""
     n_blocks = len(blocks)
     n_features = sum(len(b.z_gwas) + len(b.gene_ids) for b in blocks)
-    max_dim = max((len(b.z_gwas) + len(b.gene_ids) for b in blocks), default=0)
+    dims = [len(b.z_gwas) + len(b.gene_ids) for b in blocks]
+    max_dim = max(dims) if dims else 0
     # 4x factor for eigendecomposition and intermediate copies
     peak_per_block = 4 * 8 * (max_dim ** 2)
     est_peak = peak_per_block * max(1, min(worker_count, max(n_blocks, 1)))

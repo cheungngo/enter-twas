@@ -140,7 +140,7 @@ from .weights import (
     score_l1000_reversal,
 )
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 ENTER_CORE_COMPAT = {
     "version": __version__,
@@ -276,3 +276,19 @@ __all__ = [
     "seesaw_coloc_power_budget",
     "susie_rss_eb_multi_ancestry",
 ]
+
+from enter_twas.spredixcan import GWASSNP, ModelSNP, SPrediXcanResult, compute_spredixcan
+from enter_twas.aggregation import (
+    TissueAggregationResult,
+    TraitContrastResult,
+    aggregate_tissue_z,
+    compute_trait_contrast,
+)
+from enter_twas.empirical_genesets import (
+    EmpiricalCompetitiveResult,
+    GeneRecord,
+    PathwayRobustnessResult,
+    SelectionState,
+    empirical_competitive_test,
+    evaluate_pathway_robustness,
+)

@@ -453,7 +453,7 @@ class DualLedgerExporter:
         records: Sequence[LedgerRecord],
         output_dir: str | Path,
         study_name: str = "Enter-TWAS",
-        package_version: str = "2.0.0",
+        package_version: str = "2.1.0",
         deviations: Sequence[str] = (),
         run_log: Sequence[str] = (),
         stage_manifest: Optional[Dict[str, Any]] = None,
@@ -824,10 +824,10 @@ code {{ font-family: monospace; font-size: 12.5px; }}
 </head>
 <body>
 <h1>{study} — Scientific Evidence Report</h1>
-<p class="meta">Enter-TWAS v{ver} | BAR_INCREMENT = {doc.get('bar_increment', 0)} | Config SHA256: {html.escape(str(doc.get('config_sha256', ''))[:16])} | Scientific Hash: {html.escape(str(doc.get('scientific_result_hash', ''))[:16])}</p>
+<p class="meta">Enter-TWAS v{ver} | BAR_INCREMENT = {doc['bar_increment'] if 'bar_increment' in doc else 0} | Config SHA256: {html.escape(str(doc.get('config_sha256', ''))[:16])} | Scientific Hash: {html.escape(str(doc.get('scientific_result_hash', ''))[:16])}</p>
 
 <h2>Panel A — Analysis Overview &amp; Tier Counts</h2>
-<p>Total genes audited: <strong>{len(recs)}</strong> | H0: {tc.get('H0', 0)} | H1: {tc.get('H1', 0)} | H2_FINEMAPPED: {tc.get('H2_FINEMAPPED', 0)} | H2_COLOC_ONLY: {tc.get('H2_COLOC_ONLY', 0)} | H2_FINEMAP_COLOC: {tc.get('H2_FINEMAP_COLOC', 0)} | H3 Flagged (orthogonal): {tc.get('H3_FLAGGED', 0)}</p>
+<p>Total genes audited: <strong>{len(recs)}</strong> | H0: {tc['H0'] if 'H0' in tc else 0} | H1: {tc['H1'] if 'H1' in tc else 0} | H2_FINEMAPPED: {tc['H2_FINEMAPPED'] if 'H2_FINEMAPPED' in tc else 0} | H2_COLOC_ONLY: {tc['H2_COLOC_ONLY'] if 'H2_COLOC_ONLY' in tc else 0} | H2_FINEMAP_COLOC: {tc['H2_FINEMAP_COLOC'] if 'H2_FINEMAP_COLOC' in tc else 0} | H3 Flagged (orthogonal): {tc['H3_FLAGGED'] if 'H3_FLAGGED' in tc else 0}</p>
 <ul>{stage_items}</ul>
 
 <h2>Panels B–H — Gene-Level Association, Fine-Mapping, Colocalization &amp; Decision Audit</h2>
