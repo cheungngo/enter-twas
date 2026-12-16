@@ -55,6 +55,13 @@ class MissingReason(str, Enum):
     UNVERIFIED_SAMPLE_INDEPENDENCE = "UNVERIFIED_SAMPLE_INDEPENDENCE"
     MONOMORPHIC_VARIANT = "MONOMORPHIC_VARIANT"
     EXTERNAL_PREDICTIVITY_REQUIRED = "EXTERNAL_PREDICTIVITY_REQUIRED"
+    # v3.0.0 ENTER-SIS 2.0 scientific missingness reasons
+    NO_INSTRUMENT_MEETS_SELECTION_POLICY = "NO_INSTRUMENT_MEETS_SELECTION_POLICY"
+    PREDICTION_WEIGHT_IS_NOT_EQTL_EFFECT = "PREDICTION_WEIGHT_IS_NOT_EQTL_EFFECT"
+    SYNTHETIC_UNCERTAINTY_REJECTED = "SYNTHETIC_UNCERTAINTY_REJECTED"
+    NOT_APPLICABLE_SINGLE_IV = "NOT_APPLICABLE_SINGLE_IV"
+    UNIDENTIFIABLE_MODEL = "UNIDENTIFIABLE_MODEL"
+    MISSING_GENOTYPE_VARIANCE_SCALING = "MISSING_GENOTYPE_VARIANCE_SCALING"
 
 
 class FitStatus(str, Enum):
@@ -613,7 +620,7 @@ class LDBlockInput:
 class RunConfig:
     """Unified frozen configuration covering all 6 stages and GeneSetEngine (hashed into ledger.json)."""
 
-    package_version: str = "2.1.0"
+    package_version: str = "3.0.0"
     bar_increment: int = BAR_INCREMENT
     # Stage 1: weights
     huber_k: float = 1.345

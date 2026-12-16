@@ -63,6 +63,7 @@ class HeterogeneityStatus(str, Enum):
     HETEROGENEITY_DETECTED = "heterogeneity_detected"
     NO_HETEROGENEITY_DETECTED = "no_heterogeneity_detected"
     UNDERPOWERED = "underpowered"
+    NOT_APPLICABLE_SINGLE_IV = "not_applicable_single_iv"
 
 
 @dataclass(frozen=True)
@@ -398,3 +399,61 @@ def generate_release_readiness(
         },
         "release_decision": decision,
     }
+
+
+class GateCheckState(str, Enum):
+    """Explicit fail-closed scientific gate check states (ENTER-SIS 2.0, §3.4 / E103-23)."""
+
+    PASS = "PASS"
+    FAIL = "FAIL"
+    MISSING = "MISSING"
+    NOT_RUN = "NOT_RUN"
+    UNDERPOWERED = "UNDERPOWERED"
+    NOT_APPLICABLE = "NOT_APPLICABLE"
+    INVALID = "INVALID"
+
+
+@dataclass(frozen=True)
+class PromotionGateResult:
+    """Result of evaluating fail-closed promotion gates with explicit witness accounting."""
+
+    can_promote: bool
+    blocking_checks: Tuple[str, ...]
+    check_states: Dict[str, str]
+    clinical_annotation_ignored: bool = True
+    bar_increment: int = BAR_INCREMENT
+
+
+def evaluate_promotion_gate(
+    checks: Dict[str, GateCheckState],
+    required_checks: Optional[Tuple[str, ...]] = None,
+    *,
+    clinical_annotations: Optional[List[Any]] = None,
+) -> PromotionGateResult:
+    """Fail-closed scientific promotion gate (E103-23 & E103-24).
+
+    - Required checks in MISSING, NOT_RUN, UNDERPOWERED, INVALID, or FAIL block promotion.
+    - Clinical annotations never alter statistical eligibility (BAR_INCREMENT = 0).
+    """
+    req = tuple(required_checks) if required_checks is not None else tuple(checks.keys())
+    blocking: List[str] = []
+    normalized: Dict[str, str] = {}
+    for k, st in checks.items():
+        st_enum = st if isinstance(st, GateCheckState) else GateCheckState(str(st))
+        normalized[k] = st_enum.value
+    for req_name in req:
+        if req_name not in checks:
+            normalized[req_name] = GateCheckState.MISSING.value
+            blocking.append(f"{req_name}:MISSING")
+            continue
+        st = checks[req_name]
+        st_enum = st if isinstance(st, GateCheckState) else GateCheckState(str(st))
+        if st_enum != GateCheckState.PASS:
+            blocking.append(f"{req_name}:{st_enum.value}")
+    return PromotionGateResult(
+        can_promote=(len(blocking) == 0 and BAR_INCREMENT == 0),
+        blocking_checks=tuple(blocking),
+        check_states=normalized,
+        clinical_annotation_ignored=True,
+        bar_increment=BAR_INCREMENT,
+    )

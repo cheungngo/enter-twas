@@ -1,4 +1,4 @@
-"""Enter-TWAS v2.0.0: Auditable, Missingness-Aware Multi-Omic TWAS Framework.
+"""Enter-TWAS v3.0.0 (ENTER-SIS 2.0): Auditable, Missingness-Aware Multi-Omic TWAS Framework.
 
 Runs cleanly standalone (zero unhosted PyPI dependencies) and automatically wires onto
 `enter-core>=0.6.0` and `enter-coloc>=1.1.0` when installed. Experimental diagnostics
@@ -140,7 +140,7 @@ from .weights import (
     score_l1000_reversal,
 )
 
-__version__ = "2.1.0"
+__version__ = "3.0.0"
 
 ENTER_CORE_COMPAT = {
     "version": __version__,
@@ -150,6 +150,7 @@ ENTER_CORE_COMPAT = {
     "acat_exact_logp": True,
     "experimental_quarantined": True,
     "bar_increment": BAR_INCREMENT,
+    "enter_sis_version": "2.0",
 }
 
 __all__ = [
@@ -291,4 +292,60 @@ from enter_twas.empirical_genesets import (
     SelectionState,
     empirical_competitive_test,
     evaluate_pathway_robustness,
+)
+
+from enter_twas.governance import (
+    GateCheckState,
+    PromotionGateResult,
+    evaluate_promotion_gate,
+)
+from enter_twas.workflows import (
+    ColocContractValidation,
+    ColocalizationInputContract,
+    ExposureInputKind,
+    ExposureRecord,
+    MarginalCisMRResult,
+    MarginalCisMRWorkflow,
+    PredictionTWASResult,
+    PredictionTWASWorkflow,
+    SplicingAssociationResult,
+    SplicingAssociationWorkflow,
+    UncertaintyProvenance,
+    WorkflowValidationError,
+    validate_mr_exposure_records,
+)
+from enter_twas.instruments import (
+    CandidateInstrument,
+    InstrumentSelectionMode,
+    InstrumentSelectionPolicy,
+    InstrumentSelectionReport,
+    MissingLDBehavior,
+    select_instruments,
+)
+from enter_twas.correlated_mr import (
+    CorrelatedMRResult,
+    WeakIVDiagnostics,
+    compute_effective_instrument_rank,
+    compute_weak_iv_diagnostics,
+    correlated_gls_ivw,
+)
+from enter_twas.tissue_inference import (
+    GeneOmnibusResult,
+    MultiTissueInferenceReport,
+    OmnibusMethod,
+    ReplicationAccounting,
+    TissueAssociationRecord,
+    compute_replication_accounting,
+    run_selection_aware_tissue_inference,
+)
+from enter_twas.molecular_direction import (
+    FunctionalInterpretationStatus,
+    MolecularPhenotypeIdentity,
+    OrientationStatus,
+    OrientedAssociationResult,
+    OutcomeScale,
+    SteigerV2Result,
+    compute_binary_effective_n,
+    orient_molecular_association,
+    steiger_directionality_v2,
 )

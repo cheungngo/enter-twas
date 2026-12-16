@@ -453,7 +453,7 @@ class DualLedgerExporter:
         records: Sequence[LedgerRecord],
         output_dir: str | Path,
         study_name: str = "Enter-TWAS",
-        package_version: str = "2.1.0",
+        package_version: str = "3.0.0",
         deviations: Sequence[str] = (),
         run_log: Sequence[str] = (),
         stage_manifest: Optional[Dict[str, Any]] = None,

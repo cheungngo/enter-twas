@@ -1,9 +1,9 @@
-# Enter-TWAS (`enter-twas` v2.0.0)
+# Enter-TWAS (`enter-twas` v3.0.0 — ENTER-SIS 2.0)
 
 **Auditable, missingness-aware multi-omic TWAS framework** with Huber-Voronoi cis-eQTL weights, operator-norm LD auditing, BH-screened group-prior empirical-Bayes joint gene+SNP SuSiE-RSS fine-mapping, formal evidence-lattice governance, and deterministic dual-ledger provenance.
 
 - **Missingness-aware (no silent zero imputation):** Missing instruments, unharmonized alleles, failed weight fits, non-converged fine-mapping blocks, and uncomputed metrics are represented by typed `MissingSentinel` values ($\perp_{\text{MISS}} \neq 0.0$), never silently coerced to `0.0` or `float("nan")`.
-- **Standalone & ecosystem-ready:** Installs cleanly with only `numpy`, `scipy`, and `pandas` (zero unhosted PyPI dependencies), and automatically integrates with optional `enter-core>=0.6.0` and `enter-coloc>=1.1.0` when present.
+- **Standalone & ecosystem-ready:** Installs cleanly with only `numpy`, `scipy`, and `pandas` (zero unhosted PyPI dependencies), and automatically integrates with optional `enter-core>=2.0.0` and `enter-coloc>=1.1.0` when present.
 - **Epistemic lock:** `BAR_INCREMENT = 0` is enforced at runtime and statically via `enter-twas lint-ast`.
 
 ---
@@ -90,6 +90,12 @@ enter-twas lint-ast enter_twas/
 # Inspect environment health & verify all 4,096 evidence-lattice states
 enter-twas doctor --json
 enter-twas audit
+
+# ENTER-SIS 2.0 (v3.0.0) workflow, instrument, selection & replication audits
+enter-twas validate-exposures exposures.json
+enter-twas audit-instruments instruments.json
+enter-twas audit-selection tissues.json
+enter-twas audit-replication replication.json
 ```
 
 ---

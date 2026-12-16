@@ -1,4 +1,4 @@
-"""Enter-TWAS v2.0.0 CLI: demo, simulate, verify-ledger, lint-ast, doctor, plan, report, compare, audit (§40)."""
+"""Enter-TWAS v3.0.0 CLI: demo, simulate, verify-ledger, lint-ast, doctor, plan, report, compare, audit, validate-exposures, audit-instruments, audit-selection, audit-replication."""
 
 from __future__ import annotations
 
@@ -318,6 +318,306 @@ def run_audit() -> int:
     return 0 if res.get("passed") and BAR_INCREMENT == 0 else 1
 
 
+
+def _serialize_maybe(val: object) -> object:
+    from .types import MissingSentinel
+
+    if isinstance(val, MissingSentinel):
+        return {"missing": True, "reason": val.reason.value, "detail": val.detail}
+    return val
+
+
+def run_validate_exposures(input_path: str) -> int:
+    """Validate exposure records against TWAS-01 (reject prediction weights & synthetic SEs)."""
+    from .workflows import (
+        ExposureInputKind,
+        ExposureRecord,
+        UncertaintyProvenance,
+        WorkflowValidationError,
+        validate_mr_exposure_records,
+    )
+
+    payload = json.loads(Path(input_path).read_text(encoding="utf-8"))
+    raw_records = payload["exposures"] if isinstance(payload, dict) and "exposures" in payload else payload
+    allowed_raw = payload["allowed_kinds"] if isinstance(payload, dict) and "allowed_kinds" in payload else ["eqtl_marginal"]
+    allowed_kinds = tuple(ExposureInputKind(k) for k in allowed_raw)
+
+    violations = []
+    n_valid = 0
+    for idx, item in enumerate(raw_records):
+        rec = ExposureRecord(
+            gene_id=str(item["gene_id"]),
+            variant_id=str(item["variant_id"]),
+            effect=float(item["effect"]),
+            se=item["se"] if "se" in item and item["se"] is not None else float("nan"),
+            p_value=item["p_value"] if "p_value" in item and item["p_value"] is not None else float("nan"),
+            input_kind=ExposureInputKind(str(item["input_kind"])),
+            uncertainty_provenance=UncertaintyProvenance(
+                str(item["uncertainty_provenance"]) if "uncertainty_provenance" in item else "observed"
+            ),
+        )
+        try:
+            validate_mr_exposure_records([rec], allowed_kinds=allowed_kinds)
+            n_valid += 1
+        except WorkflowValidationError as exc:
+            violations.append(
+                {
+                    "index": idx,
+                    "gene_id": rec.gene_id,
+                    "variant_id": rec.variant_id,
+                    "error_code": exc.error_code,
+                    "detail": exc.detail,
+                }
+            )
+
+    passed = len(violations) == 0 and len(raw_records) > 0
+    out = {
+        "command": "validate-exposures",
+        "passed": passed,
+        "n_records": len(raw_records),
+        "n_valid": n_valid,
+        "n_violations": len(violations),
+        "violations": violations,
+        "bar_increment": BAR_INCREMENT,
+    }
+    print(json.dumps(out, indent=2, sort_keys=True))
+    return 0 if passed else 1
+
+
+def run_audit_instruments(input_path: str) -> int:
+    """Audit LD-aware instrument selection against TWAS-02 policy."""
+    from .instruments import (
+        CandidateInstrument,
+        InstrumentSelectionMode,
+        InstrumentSelectionPolicy,
+        MissingLDBehavior,
+        select_instruments,
+    )
+
+    payload = json.loads(Path(input_path).read_text(encoding="utf-8"))
+    pol_d = payload["policy"] if "policy" in payload else {}
+    policy = InstrumentSelectionPolicy(
+        p_threshold=float(pol_d["p_threshold"]) if "p_threshold" in pol_d else 5e-8,
+        z_threshold=float(pol_d["z_threshold"]) if "z_threshold" in pol_d and pol_d["z_threshold"] is not None else None,
+        r2_threshold=float(pol_d["r2_threshold"]) if "r2_threshold" in pol_d else 0.01,
+        ld_reference_id=str(pol_d["ld_reference_id"]) if "ld_reference_id" in pol_d else "",
+        genome_build=str(pol_d["genome_build"]) if "genome_build" in pol_d else "GRCh38",
+        ancestry=str(pol_d["ancestry"]) if "ancestry" in pol_d else "EUR",
+        harmonize_alleles=bool(pol_d["harmonize_alleles"]) if "harmonize_alleles" in pol_d else True,
+        min_conditional_f=float(pol_d["min_conditional_f"]) if "min_conditional_f" in pol_d else 10.0,
+        missing_ld_behavior=MissingLDBehavior(str(pol_d["missing_ld_behavior"]))
+        if "missing_ld_behavior" in pol_d
+        else MissingLDBehavior.FAIL_CLOSED,
+        distance_window_bp=int(pol_d["distance_window_bp"]) if "distance_window_bp" in pol_d else 250_000,
+    )
+
+    candidates = [
+        CandidateInstrument(
+            variant_id=str(c["variant_id"]),
+            chrom=str(c["chrom"]),
+            pos=int(c["pos"]),
+            effect_allele=str(c["effect_allele"]),
+            other_allele=str(c["other_allele"]),
+            beta=float(c["beta"]),
+            se=float(c["se"]),
+            p_value=float(c["p_value"]),
+            outcome_effect_allele=c["outcome_effect_allele"] if "outcome_effect_allele" in c else None,
+            outcome_other_allele=c["outcome_other_allele"] if "outcome_other_allele" in c else None,
+            genome_build=str(c["genome_build"]) if "genome_build" in c else "GRCh38",
+            input_kind=str(c["input_kind"]) if "input_kind" in c else "eqtl_marginal",
+            uncertainty_provenance=str(c["uncertainty_provenance"]) if "uncertainty_provenance" in c else "observed",
+        )
+        for c in payload["candidates"]
+    ]
+
+    ld_mat = np.asarray(payload["ld_matrix"], dtype=float) if "ld_matrix" in payload and payload["ld_matrix"] is not None else None
+    ld_ids = payload["ld_variant_ids"] if "ld_variant_ids" in payload and payload["ld_variant_ids"] is not None else None
+
+    try:
+        report = select_instruments(candidates, policy, ld_matrix=ld_mat, ld_variant_ids=ld_ids)
+    except ValueError as exc:
+        out = {
+            "command": "audit-instruments",
+            "passed": False,
+            "error": str(exc),
+            "bar_increment": BAR_INCREMENT,
+        }
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return 1
+
+    passed = report.selection_mode == InstrumentSelectionMode.LD_INDEPENDENT_MR and report.n_selected > 0
+    out = {
+        "command": "audit-instruments",
+        "passed": passed,
+        "selection_mode": report.selection_mode.value,
+        "is_exploratory": report.is_exploratory,
+        "n_candidate_instruments": report.n_candidate_instruments,
+        "n_harmonized_instruments": report.n_harmonized_instruments,
+        "n_ld_eligible": report.n_ld_eligible,
+        "n_selected": report.n_selected,
+        "selected_variant_ids": list(report.selected_variant_ids),
+        "maximum_pairwise_r2": _serialize_maybe(report.maximum_pairwise_r2),
+        "effective_instrument_rank": _serialize_maybe(report.effective_instrument_rank),
+        "conditional_strength": _serialize_maybe(report.conditional_strength),
+        "ld_reference_digest": report.ld_reference_digest,
+        "warnings": list(report.warnings),
+        "bar_increment": BAR_INCREMENT,
+    }
+    print(json.dumps(out, indent=2, sort_keys=True))
+    return 0 if passed else 1
+
+
+def run_audit_selection(input_path: str) -> int:
+    """Audit selection-aware multi-tissue omnibus inference (TWAS-05 / E103-07)."""
+    from .tissue_inference import (
+        OmnibusMethod,
+        TissueAssociationRecord,
+        run_selection_aware_tissue_inference,
+    )
+    from .types import MissingReason, MissingSentinel
+
+    payload = json.loads(Path(input_path).read_text(encoding="utf-8"))
+    method = OmnibusMethod(str(payload["method"])) if "method" in payload else OmnibusMethod.ACAT
+    primary_tissue = payload["primary_tissue"] if "primary_tissue" in payload else None
+    fdr_alpha = float(payload["fdr_alpha"]) if "fdr_alpha" in payload else 0.05
+
+    records = []
+    for item in payload["records"]:
+        p_val = (
+            float(item["p_value"])
+            if "p_value" in item and item["p_value"] is not None
+            else MissingSentinel(MissingReason.NOT_EVALUATED, "missing p_value")
+        )
+        beta_val = (
+            float(item["beta"])
+            if "beta" in item and item["beta"] is not None
+            else MissingSentinel(MissingReason.NOT_EVALUATED, "missing beta")
+        )
+        se_val = (
+            float(item["se"])
+            if "se" in item and item["se"] is not None
+            else MissingSentinel(MissingReason.NOT_EVALUATED, "missing se")
+        )
+        records.append(
+            TissueAssociationRecord(
+                gene_id=str(item["gene_id"]),
+                tissue=str(item["tissue"]),
+                p_value=p_val,
+                beta=beta_val,
+                se=se_val,
+                expression_cohort_id=str(item["expression_cohort_id"]) if "expression_cohort_id" in item else "",
+                outcome_cohort_id=str(item["outcome_cohort_id"]) if "outcome_cohort_id" in item else "",
+                exposure_valid=bool(item["exposure_valid"]) if "exposure_valid" in item else True,
+            )
+        )
+
+    rep = run_selection_aware_tissue_inference(
+        records,
+        prespecified_genes=payload["prespecified_genes"],
+        prespecified_tissues=payload["prespecified_tissues"],
+        method=method,
+        primary_tissue=primary_tissue,
+        fdr_alpha=fdr_alpha,
+    )
+    out = {
+        "command": "audit-selection",
+        "passed": rep.n_genes_tested > 0,
+        "omnibus_method": rep.omnibus_method.value,
+        "n_genes_tested": rep.n_genes_tested,
+        "n_genes_bh_significant": rep.n_genes_bh_significant,
+        "fdr_alpha": rep.fdr_alpha,
+        "genes": {
+            gid: {
+                "omnibus_p": _serialize_maybe(gr.omnibus_p),
+                "bh_q": _serialize_maybe(gr.bh_q),
+                "n_eligible_tissues": gr.n_eligible_tissues,
+                "descriptive_top_tissue": gr.descriptive_top_tissue,
+                "descriptive_top_tissue_p": _serialize_maybe(gr.descriptive_top_tissue_p),
+                "selection_aware": gr.selection_aware,
+            }
+            for gid, gr in rep.gene_results.items()
+        },
+        "bar_increment": BAR_INCREMENT,
+    }
+    print(json.dumps(out, indent=2, sort_keys=True))
+    return 0 if rep.n_genes_tested > 0 else 1
+
+
+def run_audit_replication(input_path: str) -> int:
+    """Audit true independent replication vs cross-tissue consistency (TWAS-06)."""
+    from .tissue_inference import TissueAssociationRecord, compute_replication_accounting
+    from .types import MissingReason, MissingSentinel
+
+    payload = json.loads(Path(input_path).read_text(encoding="utf-8"))
+    nominal_alpha = float(payload["nominal_alpha"]) if "nominal_alpha" in payload else 0.05
+    records = []
+    genes = []
+    for item in payload["records"]:
+        gid = str(item["gene_id"])
+        if gid not in genes:
+            genes.append(gid)
+        p_val = (
+            float(item["p_value"])
+            if "p_value" in item and item["p_value"] is not None
+            else MissingSentinel(MissingReason.NOT_EVALUATED, "missing p_value")
+        )
+        beta_val = (
+            float(item["beta"])
+            if "beta" in item and item["beta"] is not None
+            else MissingSentinel(MissingReason.NOT_EVALUATED, "missing beta")
+        )
+        se_val = (
+            float(item["se"])
+            if "se" in item and item["se"] is not None
+            else MissingSentinel(MissingReason.NOT_EVALUATED, "missing se")
+        )
+        pp_h4_val = (
+            float(item["pp_h4"])
+            if "pp_h4" in item and item["pp_h4"] is not None
+            else MissingSentinel(MissingReason.NOT_EVALUATED, "missing pp_h4")
+        )
+        records.append(
+            TissueAssociationRecord(
+                gene_id=gid,
+                tissue=str(item["tissue"]),
+                p_value=p_val,
+                beta=beta_val,
+                se=se_val,
+                expression_cohort_id=str(item["expression_cohort_id"]) if "expression_cohort_id" in item else "",
+                outcome_cohort_id=str(item["outcome_cohort_id"]) if "outcome_cohort_id" in item else "",
+                exposure_valid=bool(item["exposure_valid"]) if "exposure_valid" in item else True,
+                pp_h4=pp_h4_val,
+            )
+        )
+
+    target_genes = payload["genes"] if "genes" in payload else genes
+    gene_reports = {}
+    any_replicated = False
+    for gid in target_genes:
+        acc = compute_replication_accounting(gid, records, nominal_alpha=nominal_alpha)
+        if acc.n_independently_replicated_associations >= 1:
+            any_replicated = True
+        gene_reports[gid] = {
+            "n_nominally_associated_tissues": acc.n_nominally_associated_tissues,
+            "n_directionally_concordant_tissues": acc.n_directionally_concordant_tissues,
+            "n_independent_expression_cohorts": acc.n_independent_expression_cohorts,
+            "n_independent_outcome_cohorts": acc.n_independent_outcome_cohorts,
+            "n_independently_replicated_associations": acc.n_independently_replicated_associations,
+            "shared_outcome_warning": acc.shared_outcome_warning,
+            "pp_h4_ignored_for_replication": acc.pp_h4_ignored_for_replication,
+            "replication_classification": acc.replication_classification,
+        }
+
+    out = {
+        "command": "audit-replication",
+        "any_independently_replicated": any_replicated,
+        "genes": gene_reports,
+        "bar_increment": BAR_INCREMENT,
+    }
+    print(json.dumps(out, indent=2, sort_keys=True))
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="enter-twas", description=f"Enter-TWAS v{__version__} CLI")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -357,6 +657,18 @@ def main() -> int:
 
     sub.add_parser("audit", help="Run exhaustive 2^12=4,096 evidence lattice invariant verification")
 
+    p_val_exp = sub.add_parser("validate-exposures", help="Validate exposure inputs against TWAS-01 (reject prediction weights & synthetic SE)")
+    p_val_exp.add_argument("input_json", help="Path to exposure records JSON")
+
+    p_aud_ins = sub.add_parser("audit-instruments", help="Audit LD-aware instrument selection against TWAS-02 policy")
+    p_aud_ins.add_argument("input_json", help="Path to candidate instruments & LD JSON")
+
+    p_aud_sel = sub.add_parser("audit-selection", help="Audit selection-aware multi-tissue omnibus inference (TWAS-05)")
+    p_aud_sel.add_argument("input_json", help="Path to multi-tissue association JSON")
+
+    p_aud_rep = sub.add_parser("audit-replication", help="Audit independent replication vs cross-tissue consistency (TWAS-06)")
+    p_aud_rep.add_argument("input_json", help="Path to multi-tissue cohort association JSON")
+
     args = ap.parse_args()
     if args.cmd == "demo":
         return run_demo(args.out, seed=args.seed)
@@ -376,6 +688,14 @@ def main() -> int:
         return run_compare(args.ledger_a, args.ledger_b)
     if args.cmd == "audit":
         return run_audit()
+    if args.cmd == "validate-exposures":
+        return run_validate_exposures(args.input_json)
+    if args.cmd == "audit-instruments":
+        return run_audit_instruments(args.input_json)
+    if args.cmd == "audit-selection":
+        return run_audit_selection(args.input_json)
+    if args.cmd == "audit-replication":
+        return run_audit_replication(args.input_json)
     return 1
 
 
