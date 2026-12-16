@@ -19,7 +19,7 @@ from enter_twas.types import MissingSentinel
 
 class TestEnterTwasV210(unittest.TestCase):
     def test_version_is_210(self) -> None:
-        self.assertEqual(enter_twas.__version__, "3.0.0")
+        self.assertEqual(enter_twas.__version__, "3.1.0")
 
     def test_spredixcan_single_snp_raw_dosage_identity_e097_22(self) -> None:
         # E097-22: Single-SNP raw covariance must reduce to sign(w_1) * aligned_Z_1

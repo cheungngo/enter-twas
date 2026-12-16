@@ -13,7 +13,7 @@ from enter_twas.smr_coloc import escalate_locus_to_enter_coloc, stratify_hyprcol
 
 
 def test_version_180() -> None:
-    assert enter_twas.__version__ == "3.0.0"
+    assert enter_twas.__version__ == "3.1.0"
 
 
 def test_load_z_enter_twas_matrix_handles_missing_sentinel(tmp_path: Path) -> None:

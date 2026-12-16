@@ -58,12 +58,12 @@ def _ar1_ld(p: int, rho: float) -> np.ndarray:
 
 class TestEnterTWASv300SIS2(unittest.TestCase):
     def test_version_and_metadata_v300(self) -> None:
-        self.assertEqual(enter_twas.__version__, "3.0.0")
+        self.assertEqual(enter_twas.__version__, "3.1.0")
         self.assertEqual(BAR_INCREMENT, 0)
         self.assertEqual(enter_twas.ENTER_CORE_COMPAT["enter_sis_version"], "2.0")
         root = Path(__file__).resolve().parents[1]
-        self.assertIn('version = "3.0.0"', (root / "pyproject.toml").read_text(encoding="utf-8"))
-        self.assertIn('version: "3.0.0"', (root / "CITATION.cff").read_text(encoding="utf-8"))
+        self.assertIn('version = "3.1.0"', (root / "pyproject.toml").read_text(encoding="utf-8"))
+        self.assertIn('version: "3.1.0"', (root / "CITATION.cff").read_text(encoding="utf-8"))
         self.assertTrue((root / ".github" / "workflows" / "ci.yml").exists())
 
     # ------------------------------------------------------------------

@@ -1,3 +1,6 @@
+## [3.1.0] - 2026-12-16
+- Implemented Plan I (TW-1..TW-4) and Plan II (TW-5..TW-12): separated prediction weights/QTLs/instruments, palindromic harmonisation with drop counts, sample-size contract, joint gene-SNP design identifiability, unified `_compat.py` floor (`enter-core>=2.1.0`), `compatibility.toml`, and GitHub Actions CI.
+
 # Changelog
 
 All notable changes to `enter-twas` are documented in this file.

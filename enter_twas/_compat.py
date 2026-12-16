@@ -1,6 +1,6 @@
-"""Dual-backend compatibility adapter for enter-twas v1.7.0.
+"""Dual-backend compatibility adapter for enter-twas v3.1.0.
 
-When `enter-core>=0.5.0` is installed, all shared primitives delegate directly to `enter_core`.
+When `enter-core>=2.1.0` is installed, all shared primitives delegate directly to `enter_core`.
 When `enter-twas` is installed standalone (e.g., on clean CI runners before `enter-core` is
 published to PyPI), exact numerically equivalent fallbacks are used with zero silent imputation.
 """
@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
+
+MIN_ENTER_CORE_VERSION: str = "2.1.0"
 from scipy.stats import norm
 
 def _parse_pep440_major_minor(ver: str) -> Tuple[int, int]:
@@ -28,8 +30,8 @@ try:
 
     if hasattr(_enter_core, "__distribution__") and _enter_core.__distribution__ != "enter-core":
         raise RuntimeError(f"Unexpected enter_core distribution: {_enter_core.__distribution__!r}")
-    if _parse_pep440_major_minor(str(_enter_core.__version__)) < (0, 2):
-        raise RuntimeError(f"enter-twas 1.7.0 requires enter-core>=0.5.0, got {_enter_core.__version__}")
+    if _parse_pep440_major_minor(str(_enter_core.__version__)) < (2, 1):
+        raise RuntimeError(f"enter-twas 3.1.0 requires enter-core>=2.1.0, got {_enter_core.__version__}")
     if _enter_core.BAR_INCREMENT != 0:
         raise RuntimeError("Structural lock violation: enter_core.BAR_INCREMENT != 0")
     ENTER_CORE_WIRED: bool = True

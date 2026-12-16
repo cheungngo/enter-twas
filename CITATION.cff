@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use enter-twas in your research, please cite it using the metadata below (DOI pending Zenodo deposit)."
 title: "Enter-TWAS: Auditable, missingness-aware multi-omic TWAS framework"
 type: software
-version: "3.0.0"
+version: "3.1.0"
 date-released: "2026-12-16"
 license: MIT
 authors:

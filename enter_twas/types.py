@@ -620,7 +620,7 @@ class LDBlockInput:
 class RunConfig:
     """Unified frozen configuration covering all 6 stages and GeneSetEngine (hashed into ledger.json)."""
 
-    package_version: str = "3.0.0"
+    package_version: str = "3.1.0"
     bar_increment: int = BAR_INCREMENT
     # Stage 1: weights
     huber_k: float = 1.345

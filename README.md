@@ -1,4 +1,4 @@
-# Enter-TWAS (`enter-twas` v3.0.0 — ENTER-SIS 2.0)
+# Enter-TWAS (`enter-twas` v3.1.0 — ENTER-SIS 2.0)
 
 **Auditable, missingness-aware multi-omic TWAS framework** with Huber-Voronoi cis-eQTL weights, operator-norm LD auditing, BH-screened group-prior empirical-Bayes joint gene+SNP SuSiE-RSS fine-mapping, formal evidence-lattice governance, and deterministic dual-ledger provenance.
 
@@ -91,7 +91,7 @@ enter-twas lint-ast enter_twas/
 enter-twas doctor --json
 enter-twas audit
 
-# ENTER-SIS 2.0 (v3.0.0) workflow, instrument, selection & replication audits
+# ENTER-SIS 2.0 (v3.1.0) workflow, instrument, selection & replication audits
 enter-twas validate-exposures exposures.json
 enter-twas audit-instruments instruments.json
 enter-twas audit-selection tissues.json
@@ -111,3 +111,8 @@ python -m enter_twas.cli audit
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history and [docs/RELEASE_CRITERIA.md](docs/RELEASE_CRITERIA.md) for v2.0.0 release gates.
+
+## v3.1.0 (ENTER-SIS 2.0 Plan I & II Complete)
+- Added `enter_twas.plan_ii_contracts`: strict `PredictionWeightSet`/`MarginalQTLStatistics`/`InstrumentSet` separation (TW-1/TW-5/TW-6), `align_alleles_palindromic` with explicit drop counts (TW-2), `SampleSizeContract` (TW-10), and `audit_joint_gene_snp_identifiability` (TW-12).
+- Unified `MIN_ENTER_CORE_VERSION = "2.1.0"` across `_compat.py`, `pyproject.toml`, `__init__.py`, and `compatibility.toml` (TW-3); added `.github/workflows/ci.yml`.
+- Note: historical bundled manuscripts in `docs/` (`v1.1.0`, `v1.3.0`) are preserved as version-labeled archival references.
